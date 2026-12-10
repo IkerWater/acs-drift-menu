@@ -7,16 +7,22 @@ local car = import('features/car')
 local admin = import('features/admin')
 local layouts = import('features/layouts')
 local ghost = import('features/ghost')
+local spectate = import('features/spectate')
 local menu = import('ui/menu')
 local voteWindow = import('ui/vote_window')
 local ghostHud = import('ui/ghost_hud')
 local ghostConfirm = import('ui/ghost_confirm')
+local spectateHud = import('ui/spectate_hud')
 
 function script.update(dt)
   local sim = ac.getSim()
-  if sim.isReplayActive or sim.isPaused or sim.isInMainMenu then return end
+  if sim.isReplayActive or sim.isPaused or sim.isInMainMenu then
+    spectate.stop() -- devolver la camara a AC
+    return
+  end
   -- Cierre automatico al acelerar (se activa/desactiva en la pestana Ajustes).
-  if core.state.open and core.state.settings.closeOnGas then
+  -- Mientras se espectea no aplica: el coche propio esta en pits.
+  if core.state.open and core.state.settings.closeOnGas and not spectate.data.active then
     local car = ac.getCar(0)
     if car and car.gas > 0 then core.state.open = false end
   end
@@ -26,6 +32,7 @@ function script.update(dt)
   admin.update(dt, core.state.open and core.state.tab == 'admin')
   layouts.update(dt, core.state.open and core.state.tab == 'layouts')
   ghost.update(dt, core.state.open and core.state.tab == 'ghost')
+  spectate.update(dt)
 end
 
 function script.drawUI(dt)
@@ -47,4 +54,5 @@ function script.drawUI(dt)
   voteWindow.draw()
   ghostHud.draw()
   ghostConfirm.draw()
+  spectateHud.draw()
 end

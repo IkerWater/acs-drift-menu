@@ -23,6 +23,8 @@ local TABS = {
     icon = { 'Layers', 'Grid', 'List', 'Folder' } },
   { id = 'teleport', label = 'tab.teleport', height = 540, draw = import('ui/tabs/teleport'),
     icon = { 'Crosshair', 'Target', 'Pin', 'Location' } },
+  { id = 'spectate', label = 'tab.spectate', height = 760, draw = import('ui/tabs/spectate'),
+    icon = { 'Camera', 'VideoCamera', 'Eye', 'Video' } },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
     icon = { 'Shield', 'Key', 'Lock', 'Hammer' },
     visible = function()

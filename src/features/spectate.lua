@@ -1,0 +1,329 @@
+-- Espectador: seguir a otro jugador con una camara cenital tipo dron y ver su telemetria.
+-- La red de AC ya trae gas y volante de cada coche (ac.getCar), pero no freno, embrague ni
+-- freno de mano. Esos los emite el propio menu de cada piloto (ACP_SpecTelem), y solo
+-- mientras algun espectador se lo pide (ACP_SpecSub cada pocos segundos).
+local core = import('core')
+local I18N = import('i18n')
+local teleport = import('features/teleport')
+local ghost = import('features/ghost')
+
+local M = {}
+
+-- Si en la prueba el embrague sale al reves (sube al soltar el pedal), cambiar a true.
+local INVERT_CLUTCH = false
+
+local SUB_INTERVAL = 2       -- s entre suscripciones del espectador
+local SUB_TIMEOUT = 5        -- s que un suscriptor sigue contando sin renovar
+local TELEM_STALE = 1        -- s tras los que un paquete de telemetria se da por perdido
+local COMPANION_RANGE = 60   -- m: el coche mas cercano dentro de este radio entra en el plano
+local NO_TARGET = 255
+
+local stored = ac.storage({
+  showPedals = true,
+  showWheel = true,
+  height = 1.0,   -- multiplicador de altura de la camara
+  pitch = 75,     -- inclinacion en grados (90 = vertical)
+}, 'acsDriftMenu.spect.')
+
+local function clamp(v, lo, hi)
+  if type(v) ~= 'number' or v ~= v then return lo end
+  return math.max(lo, math.min(hi, v))
+end
+
+local data = {
+  active = false,
+  target = nil,        -- indice del coche observado
+  companion = nil,     -- indice del segundo coche en el plano (auto o manual)
+  manualCompanion = nil, -- nil = automatico
+  selected = nil,      -- seleccion en la lista de la pestana
+  telemetry = {},      -- [carIndex] = { gas, brake, clutch, handbrake, steer, at }
+  subscribers = {},    -- [sessionID] = os.clock() de la ultima suscripcion
+  settings = {
+    showPedals = stored.showPedals ~= false,
+    showWheel = stored.showWheel ~= false,
+    height = clamp(stored.height, 0.5, 2.5),
+    pitch = clamp(stored.pitch, 45, 88),
+  },
+}
+M.data = data
+
+function M.persist()
+  local s = data.settings
+  stored.showPedals = s.showPedals
+  stored.showWheel = s.showWheel
+  stored.height = s.height
+  stored.pitch = s.pitch
+end
+
+-- ------------------------------------------------------------------ red
+local sim = ac.getSim()
+-- Sin servidor propio (AC original) los mensajes van por chat: minimo 200 ms entre envios.
+local TELEM_INTERVAL = sim.directMessagingAvailable and (1 / 15) or 0.25
+
+local function ownSessionID()
+  local me = ac.getCar(0)
+  return me and me.sessionID or -1
+end
+
+local subEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_SpecSub'),
+  specA = ac.StructItem.uint8(),
+  specB = ac.StructItem.uint8(),
+}, function(sender, message)
+  if sender == nil or sender.index == 0 then return end
+  local me = ownSessionID()
+  if message.specA == me or message.specB == me then
+    data.subscribers[sender.sessionID] = os.clock()
+  end
+end)
+
+local function onTelemetry(sender, message)
+  if sender == nil or sender.index == 0 then return end
+  data.telemetry[sender.index] = {
+    gas = message.gas / 255,
+    brake = message.brake / 255,
+    clutch = message.clutch / 255,
+    handbrake = message.handbrake / 255,
+    steer = message.steer,
+    at = os.clock(),
+  }
+end
+
+local telemLayout = {
+  ac.StructItem.key('ACP_SpecTelem'),
+  gas = ac.StructItem.uint8(),
+  brake = ac.StructItem.uint8(),
+  clutch = ac.StructItem.uint8(),
+  handbrake = ac.StructItem.uint8(),
+  steer = ac.StructItem.int16(),
+}
+-- Por TCP a proposito: los eventos UDP admiten un 'range' (sin documentar) y el espectador
+-- esta en pits, a menudo lejos del coche que mira. Son 6 bytes a 15 Hz, coste despreciable.
+local telemEvent = ac.OnlineEvent(telemLayout, onTelemetry)
+
+local function byte01(v)
+  return math.floor(clamp(v, 0, 1) * 255 + 0.5)
+end
+
+local function hasSubscribers()
+  local now = os.clock()
+  for id, at in pairs(data.subscribers) do
+    if now - at <= SUB_TIMEOUT then return true end
+    data.subscribers[id] = nil
+  end
+  return false
+end
+
+local telemTimer = 0
+local function updateEmitter(dt)
+  telemTimer = telemTimer - dt
+  if telemTimer > 0 or not hasSubscribers() then return end
+  telemTimer = TELEM_INTERVAL
+  local me = ac.getCar(0)
+  if not me then return end
+  local clutch = me.clutch
+  if INVERT_CLUTCH then clutch = 1 - clutch end
+  pcall(telemEvent, {
+    gas = byte01(me.gas),
+    brake = byte01(me.brake),
+    clutch = byte01(clutch),
+    handbrake = byte01(me.handbrake),
+    steer = math.floor(clamp(me.steer, -32000, 32000) + 0.5),
+  })
+end
+
+local subTimer = 0
+local function updateSubscription(dt)
+  subTimer = subTimer - dt
+  if subTimer > 0 then return end
+  subTimer = SUB_INTERVAL
+  if not data.active or not data.settings.showPedals then return end
+  local function sid(index)
+    local car = index and ac.getCar(index)
+    return car and car.sessionID or NO_TARGET
+  end
+  pcall(subEvent, { specA = sid(data.target), specB = sid(data.companion) })
+end
+
+-- ------------------------------------------------------------------ jugadores
+local function ghostSessionID()
+  local status = ghost.data.status
+  return status and status.ghost and status.ghost.slot or nil
+end
+
+local function isWatchable(car)
+  return car and car.index ~= 0 and car.isConnected and car.isRemote
+      and not car.isAIControlled and car.sessionID ~= ghostSessionID()
+end
+
+-- Lista de indices de coches que se pueden espectar ahora mismo.
+function M.players()
+  local out = {}
+  for i = 1, ac.getSim().carsCount - 1 do
+    if isWatchable(ac.getCar(i)) then out[#out + 1] = i end
+  end
+  return out
+end
+
+function M.label(index)
+  local car = ac.getCar(index)
+  local name = ac.getDriverName(index) or ('#' .. tostring(index))
+  local carName = car and ac.getCarName(index) or ''
+  return carName ~= '' and (name .. '  ·  ' .. carName) or name
+end
+
+-- Telemetria combinada: gas y volante de la red siempre; freno, embrague y freno de mano
+-- solo si ha llegado un paquete reciente (si no, nil = sin datos).
+function M.telemetryFor(index)
+  local car = ac.getCar(index)
+  if not car then return nil end
+  local out = {
+    gas = car.gas, steer = car.steer,
+    speed = car.speedKmh, gear = car.gear,
+    drift = 0,
+  }
+  local v = car.velocity
+  local speed = v and math.sqrt(v.x * v.x + v.z * v.z) or 0
+  if speed > 2 then
+    local lx, lz = car.look.x, car.look.z
+    local cross = lx * v.z - lz * v.x
+    local dot = lx * v.x + lz * v.z
+    out.drift = math.deg(math.atan2(cross, dot))
+  end
+  local t = data.telemetry[index]
+  if t and os.clock() - t.at <= TELEM_STALE then
+    out.gas, out.brake, out.clutch, out.handbrake = t.gas, t.brake, t.clutch, t.handbrake
+    out.steer = t.steer
+  end
+  return out
+end
+
+-- ------------------------------------------------------------------ camara
+local camera
+local cam = { pos = nil, height = nil, heading = nil }
+
+local function horizontal(v)
+  local h = vec3(v.x, 0, v.z)
+  local len = h:length()
+  if len < 1e-3 then return nil end
+  return h * (1 / len)
+end
+
+local function releaseCamera()
+  if camera then pcall(function() camera:dispose() end) end
+  camera = nil
+end
+
+local function nearestCompanion(target)
+  local best, bestDist
+  for _, i in ipairs(M.players()) do
+    if i ~= data.target then
+      local car = ac.getCar(i)
+      local d = car.position:distance(target.position)
+      if d <= COMPANION_RANGE and (not bestDist or d < bestDist) then best, bestDist = i, d end
+    end
+  end
+  -- El propio jugador no cuenta: esta en pits.
+  return best
+end
+
+local function updateCamera(dt)
+  local target = ac.getCar(data.target)
+  if not target then return end
+
+  if data.manualCompanion and isWatchable(ac.getCar(data.manualCompanion))
+      and data.manualCompanion ~= data.target then
+    data.companion = data.manualCompanion
+  else
+    data.companion = nearestCompanion(target)
+  end
+  local companion = data.companion and ac.getCar(data.companion)
+
+  local center = target.position
+  local dist = 0
+  if companion then
+    center = (target.position + companion.position) * 0.5
+    dist = target.position:distance(companion.position)
+  end
+
+  -- Rumbo: direccion de la velocidad (mas estable que el morro en un derrape).
+  local dir = target.speedKmh > 10 and horizontal(target.velocity) or horizontal(target.look)
+  dir = dir or vec3(0, 0, 1)
+
+  local height = clamp(18 + dist * 0.9, 18, 70) * data.settings.height
+  if not cam.pos then
+    cam.pos, cam.height, cam.heading = center:clone(), height, dir:clone()
+  else
+    local function k(rate) return 1 - math.exp(-rate * dt) end
+    cam.pos = cam.pos + (center - cam.pos) * k(4)
+    cam.height = cam.height + (height - cam.height) * k(1.5)
+    cam.heading = horizontal(cam.heading + (dir - cam.heading) * k(1.2)) or dir
+  end
+
+  if not camera then return end
+  local pitch = math.rad(data.settings.pitch)
+  local back = cam.height / math.tan(pitch)
+  local eye = cam.pos - cam.heading * back + vec3(0, cam.height, 0)
+  local look = (cam.pos - eye):normalize()
+  camera.transform.position:set(eye)
+  camera.transform.look:set(look)
+  camera.transform.up:set(0, 1, 0)
+  camera.fov = 50
+end
+
+-- ------------------------------------------------------------------ entrar / salir
+function M.start(index)
+  if not isWatchable(ac.getCar(index)) then
+    return core.notify(I18N.get('spectate.not_available'))
+  end
+  if not data.active then teleport.teleportToPits() end
+  data.active, data.target = true, index
+  cam.pos = nil
+  subTimer = 0
+  pcall(ac.focusCar, index)
+  if not camera then
+    local ok, grabbed, err = pcall(ac.grabCamera, 'ACS Drift spectate')
+    if ok and grabbed then
+      camera = grabbed
+    else
+      core.notify(I18N.get('spectate.camera_error', tostring(ok and err or grabbed)))
+      pcall(ac.setCurrentCamera, ac.CameraMode.Drivable)
+    end
+  end
+end
+
+function M.stop()
+  if not data.active then return end
+  releaseCamera()
+  data.active, data.target, data.companion = false, nil, nil
+  pcall(ac.focusCar, 0)
+end
+
+local ghostTimer = 0
+
+-- Llamado cada frame (tambien sin espectar: puede que alguien nos este mirando a nosotros).
+function M.update(dt)
+  updateEmitter(dt)
+  if not data.active then return end
+  if not isWatchable(ac.getCar(data.target)) then
+    M.stop()
+    return core.notify(I18N.get('spectate.target_left'))
+  end
+  if camera and not camera:active() then
+    -- Otro script se ha quedado la camara: salir para no dejar el estado a medias.
+    camera = nil
+    M.stop()
+    return core.notify(I18N.get('spectate.camera_lost'))
+  end
+  -- El estado del fantasma solo se refresca en la pestana Fantasma (admins): pedirlo aqui
+  -- para poder excluir su plaza de la lista.
+  ghostTimer = ghostTimer - dt
+  if ghostTimer <= 0 then
+    ghostTimer = 10
+    pcall(ghost.refreshStatus)
+  end
+  updateSubscription(dt)
+  updateCamera(dt)
+end
+
+return M

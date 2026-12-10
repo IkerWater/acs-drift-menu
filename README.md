@@ -27,6 +27,12 @@ servidor muestran un aviso de conexión.
   descartarla. Las pasadas guardadas se listan por circuito y layout. Puedes cargar una
   como coche fantasma en pista para correr contra ella, quitarla o borrarla. Solo hay un
   fantasma a la vez, y la función es solo para administradores.
+- **Espectador:** elige a cualquier piloto del servidor y síguelo con una cámara cenital
+  tipo dron que encuadra también al coche más cercano (ideal para batallas). Al empezar, tu
+  coche va a pits. Dos casillas independientes muestran su telemetría: barras de acelerador,
+  freno, embrague y freno de mano, y un esquema del volante con su giro. El freno, el
+  embrague y el freno de mano solo se ven en pilotos que tienen el menú cargado; el resto
+  llega por la red de AC.
 - **Administración:** las opciones de admin solo aparecen para los administradores
   reconocidos, y permiten cambiar de preset del servidor con aviso previo a todos los
   jugadores.

@@ -1,5 +1,5 @@
 -- ACS Drift by Water - script ONLINE para CSP
--- GENERADO EL (2026-11-17 13:28).
+-- GENERADO EL (2026-12-10 22:38).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -903,6 +903,339 @@ end
 return M
 end
 
+-- ===== modulo: features/spectate (src/features/spectate.lua) =====
+__modules['features/spectate'] = function()
+-- Espectador: seguir a otro jugador con una camara cenital tipo dron y ver su telemetria.
+-- La red de AC ya trae gas y volante de cada coche (ac.getCar), pero no freno, embrague ni
+-- freno de mano. Esos los emite el propio menu de cada piloto (ACP_SpecTelem), y solo
+-- mientras algun espectador se lo pide (ACP_SpecSub cada pocos segundos).
+local core = import('core')
+local I18N = import('i18n')
+local teleport = import('features/teleport')
+local ghost = import('features/ghost')
+
+local M = {}
+
+-- Si en la prueba el embrague sale al reves (sube al soltar el pedal), cambiar a true.
+local INVERT_CLUTCH = false
+
+local SUB_INTERVAL = 2       -- s entre suscripciones del espectador
+local SUB_TIMEOUT = 5        -- s que un suscriptor sigue contando sin renovar
+local TELEM_STALE = 1        -- s tras los que un paquete de telemetria se da por perdido
+local COMPANION_RANGE = 60   -- m: el coche mas cercano dentro de este radio entra en el plano
+local NO_TARGET = 255
+
+local stored = ac.storage({
+  showPedals = true,
+  showWheel = true,
+  height = 1.0,   -- multiplicador de altura de la camara
+  pitch = 75,     -- inclinacion en grados (90 = vertical)
+}, 'acsDriftMenu.spect.')
+
+local function clamp(v, lo, hi)
+  if type(v) ~= 'number' or v ~= v then return lo end
+  return math.max(lo, math.min(hi, v))
+end
+
+local data = {
+  active = false,
+  target = nil,        -- indice del coche observado
+  companion = nil,     -- indice del segundo coche en el plano (auto o manual)
+  manualCompanion = nil, -- nil = automatico
+  selected = nil,      -- seleccion en la lista de la pestana
+  telemetry = {},      -- [carIndex] = { gas, brake, clutch, handbrake, steer, at }
+  subscribers = {},    -- [sessionID] = os.clock() de la ultima suscripcion
+  settings = {
+    showPedals = stored.showPedals ~= false,
+    showWheel = stored.showWheel ~= false,
+    height = clamp(stored.height, 0.5, 2.5),
+    pitch = clamp(stored.pitch, 45, 88),
+  },
+}
+M.data = data
+
+function M.persist()
+  local s = data.settings
+  stored.showPedals = s.showPedals
+  stored.showWheel = s.showWheel
+  stored.height = s.height
+  stored.pitch = s.pitch
+end
+
+-- ------------------------------------------------------------------ red
+local sim = ac.getSim()
+-- Sin servidor propio (AC original) los mensajes van por chat: minimo 200 ms entre envios.
+local TELEM_INTERVAL = sim.directMessagingAvailable and (1 / 15) or 0.25
+
+local function ownSessionID()
+  local me = ac.getCar(0)
+  return me and me.sessionID or -1
+end
+
+local subEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_SpecSub'),
+  specA = ac.StructItem.uint8(),
+  specB = ac.StructItem.uint8(),
+}, function(sender, message)
+  if sender == nil or sender.index == 0 then return end
+  local me = ownSessionID()
+  if message.specA == me or message.specB == me then
+    data.subscribers[sender.sessionID] = os.clock()
+  end
+end)
+
+local function onTelemetry(sender, message)
+  if sender == nil or sender.index == 0 then return end
+  data.telemetry[sender.index] = {
+    gas = message.gas / 255,
+    brake = message.brake / 255,
+    clutch = message.clutch / 255,
+    handbrake = message.handbrake / 255,
+    steer = message.steer,
+    at = os.clock(),
+  }
+end
+
+local telemLayout = {
+  ac.StructItem.key('ACP_SpecTelem'),
+  gas = ac.StructItem.uint8(),
+  brake = ac.StructItem.uint8(),
+  clutch = ac.StructItem.uint8(),
+  handbrake = ac.StructItem.uint8(),
+  steer = ac.StructItem.int16(),
+}
+-- Por TCP a proposito: los eventos UDP admiten un 'range' (sin documentar) y el espectador
+-- esta en pits, a menudo lejos del coche que mira. Son 6 bytes a 15 Hz, coste despreciable.
+local telemEvent = ac.OnlineEvent(telemLayout, onTelemetry)
+
+local function byte01(v)
+  return math.floor(clamp(v, 0, 1) * 255 + 0.5)
+end
+
+local function hasSubscribers()
+  local now = os.clock()
+  for id, at in pairs(data.subscribers) do
+    if now - at <= SUB_TIMEOUT then return true end
+    data.subscribers[id] = nil
+  end
+  return false
+end
+
+local telemTimer = 0
+local function updateEmitter(dt)
+  telemTimer = telemTimer - dt
+  if telemTimer > 0 or not hasSubscribers() then return end
+  telemTimer = TELEM_INTERVAL
+  local me = ac.getCar(0)
+  if not me then return end
+  local clutch = me.clutch
+  if INVERT_CLUTCH then clutch = 1 - clutch end
+  pcall(telemEvent, {
+    gas = byte01(me.gas),
+    brake = byte01(me.brake),
+    clutch = byte01(clutch),
+    handbrake = byte01(me.handbrake),
+    steer = math.floor(clamp(me.steer, -32000, 32000) + 0.5),
+  })
+end
+
+local subTimer = 0
+local function updateSubscription(dt)
+  subTimer = subTimer - dt
+  if subTimer > 0 then return end
+  subTimer = SUB_INTERVAL
+  if not data.active or not data.settings.showPedals then return end
+  local function sid(index)
+    local car = index and ac.getCar(index)
+    return car and car.sessionID or NO_TARGET
+  end
+  pcall(subEvent, { specA = sid(data.target), specB = sid(data.companion) })
+end
+
+-- ------------------------------------------------------------------ jugadores
+local function ghostSessionID()
+  local status = ghost.data.status
+  return status and status.ghost and status.ghost.slot or nil
+end
+
+local function isWatchable(car)
+  return car and car.index ~= 0 and car.isConnected and car.isRemote
+      and not car.isAIControlled and car.sessionID ~= ghostSessionID()
+end
+
+-- Lista de indices de coches que se pueden espectar ahora mismo.
+function M.players()
+  local out = {}
+  for i = 1, ac.getSim().carsCount - 1 do
+    if isWatchable(ac.getCar(i)) then out[#out + 1] = i end
+  end
+  return out
+end
+
+function M.label(index)
+  local car = ac.getCar(index)
+  local name = ac.getDriverName(index) or ('#' .. tostring(index))
+  local carName = car and ac.getCarName(index) or ''
+  return carName ~= '' and (name .. '  ·  ' .. carName) or name
+end
+
+-- Telemetria combinada: gas y volante de la red siempre; freno, embrague y freno de mano
+-- solo si ha llegado un paquete reciente (si no, nil = sin datos).
+function M.telemetryFor(index)
+  local car = ac.getCar(index)
+  if not car then return nil end
+  local out = {
+    gas = car.gas, steer = car.steer,
+    speed = car.speedKmh, gear = car.gear,
+    drift = 0,
+  }
+  local v = car.velocity
+  local speed = v and math.sqrt(v.x * v.x + v.z * v.z) or 0
+  if speed > 2 then
+    local lx, lz = car.look.x, car.look.z
+    local cross = lx * v.z - lz * v.x
+    local dot = lx * v.x + lz * v.z
+    out.drift = math.deg(math.atan2(cross, dot))
+  end
+  local t = data.telemetry[index]
+  if t and os.clock() - t.at <= TELEM_STALE then
+    out.gas, out.brake, out.clutch, out.handbrake = t.gas, t.brake, t.clutch, t.handbrake
+    out.steer = t.steer
+  end
+  return out
+end
+
+-- ------------------------------------------------------------------ camara
+local camera
+local cam = { pos = nil, height = nil, heading = nil }
+
+local function horizontal(v)
+  local h = vec3(v.x, 0, v.z)
+  local len = h:length()
+  if len < 1e-3 then return nil end
+  return h * (1 / len)
+end
+
+local function releaseCamera()
+  if camera then pcall(function() camera:dispose() end) end
+  camera = nil
+end
+
+local function nearestCompanion(target)
+  local best, bestDist
+  for _, i in ipairs(M.players()) do
+    if i ~= data.target then
+      local car = ac.getCar(i)
+      local d = car.position:distance(target.position)
+      if d <= COMPANION_RANGE and (not bestDist or d < bestDist) then best, bestDist = i, d end
+    end
+  end
+  -- El propio jugador no cuenta: esta en pits.
+  return best
+end
+
+local function updateCamera(dt)
+  local target = ac.getCar(data.target)
+  if not target then return end
+
+  if data.manualCompanion and isWatchable(ac.getCar(data.manualCompanion))
+      and data.manualCompanion ~= data.target then
+    data.companion = data.manualCompanion
+  else
+    data.companion = nearestCompanion(target)
+  end
+  local companion = data.companion and ac.getCar(data.companion)
+
+  local center = target.position
+  local dist = 0
+  if companion then
+    center = (target.position + companion.position) * 0.5
+    dist = target.position:distance(companion.position)
+  end
+
+  -- Rumbo: direccion de la velocidad (mas estable que el morro en un derrape).
+  local dir = target.speedKmh > 10 and horizontal(target.velocity) or horizontal(target.look)
+  dir = dir or vec3(0, 0, 1)
+
+  local height = clamp(18 + dist * 0.9, 18, 70) * data.settings.height
+  if not cam.pos then
+    cam.pos, cam.height, cam.heading = center:clone(), height, dir:clone()
+  else
+    local function k(rate) return 1 - math.exp(-rate * dt) end
+    cam.pos = cam.pos + (center - cam.pos) * k(4)
+    cam.height = cam.height + (height - cam.height) * k(1.5)
+    cam.heading = horizontal(cam.heading + (dir - cam.heading) * k(1.2)) or dir
+  end
+
+  if not camera then return end
+  local pitch = math.rad(data.settings.pitch)
+  local back = cam.height / math.tan(pitch)
+  local eye = cam.pos - cam.heading * back + vec3(0, cam.height, 0)
+  local look = (cam.pos - eye):normalize()
+  camera.transform.position:set(eye)
+  camera.transform.look:set(look)
+  camera.transform.up:set(0, 1, 0)
+  camera.fov = 50
+end
+
+-- ------------------------------------------------------------------ entrar / salir
+function M.start(index)
+  if not isWatchable(ac.getCar(index)) then
+    return core.notify(I18N.get('spectate.not_available'))
+  end
+  if not data.active then teleport.teleportToPits() end
+  data.active, data.target = true, index
+  cam.pos = nil
+  subTimer = 0
+  pcall(ac.focusCar, index)
+  if not camera then
+    local ok, grabbed, err = pcall(ac.grabCamera, 'ACS Drift spectate')
+    if ok and grabbed then
+      camera = grabbed
+    else
+      core.notify(I18N.get('spectate.camera_error', tostring(ok and err or grabbed)))
+      pcall(ac.setCurrentCamera, ac.CameraMode.Drivable)
+    end
+  end
+end
+
+function M.stop()
+  if not data.active then return end
+  releaseCamera()
+  data.active, data.target, data.companion = false, nil, nil
+  pcall(ac.focusCar, 0)
+end
+
+local ghostTimer = 0
+
+-- Llamado cada frame (tambien sin espectar: puede que alguien nos este mirando a nosotros).
+function M.update(dt)
+  updateEmitter(dt)
+  if not data.active then return end
+  if not isWatchable(ac.getCar(data.target)) then
+    M.stop()
+    return core.notify(I18N.get('spectate.target_left'))
+  end
+  if camera and not camera:active() then
+    -- Otro script se ha quedado la camara: salir para no dejar el estado a medias.
+    camera = nil
+    M.stop()
+    return core.notify(I18N.get('spectate.camera_lost'))
+  end
+  -- El estado del fantasma solo se refresca en la pestana Fantasma (admins): pedirlo aqui
+  -- para poder excluir su plaza de la lista.
+  ghostTimer = ghostTimer - dt
+  if ghostTimer <= 0 then
+    ghostTimer = 10
+    pcall(ghost.refreshStatus)
+  end
+  updateSubscription(dt)
+  updateCamera(dt)
+end
+
+return M
+end
+
 -- ===== modulo: features/teleport (src/features/teleport.lua) =====
 __modules['features/teleport'] = function()
 -- Punto de reaparicion, TP a pits y boton configurable de retorno.
@@ -1122,6 +1455,34 @@ local strings = {
     ['settings.toggle_key_cancel'] = 'CANCEL',
     ['settings.toggle_key_saved'] = 'Menu toggle key set to %s.',
     ['settings.close_gas'] = 'Close menu while accelerating',
+    ['tab.spectate'] = 'Spectate',
+    ['spectate.hint'] = 'Pick a driver and press WATCH to follow them with an overhead drone camera.',
+    ['spectate.watching'] = 'Watching: %s',
+    ['spectate.with'] = 'In frame with: %s',
+    ['spectate.stop'] = 'STOP SPECTATING',
+    ['spectate.show_title'] = 'Telemetry',
+    ['spectate.show_pedals'] = 'Pedals and handbrake',
+    ['spectate.show_wheel'] = 'Steering wheel',
+    ['spectate.camera_title'] = 'Drone camera',
+    ['spectate.height'] = 'Height',
+    ['spectate.pitch'] = 'Tilt (90° = straight down)',
+    ['spectate.players_title'] = 'Drivers',
+    ['spectate.empty'] = 'No other drivers on the server right now.',
+    ['spectate.live'] = 'watching',
+    ['spectate.start'] = 'WATCH',
+    ['spectate.companion_auto'] = 'SECOND CAR: AUTO',
+    ['spectate.companion_manual'] = 'SECOND CAR: PINNED',
+    ['spectate.pits_note'] = 'Your car is sent to the pits when you start spectating. Second car: auto picks the nearest car within 60 m; select a driver and press it to pin them.',
+    ['spectate.not_available'] = 'That driver is no longer available.',
+    ['spectate.target_left'] = 'The driver you were watching left. Camera returned.',
+    ['spectate.camera_error'] = 'Could not take control of the camera (%s). Using the chase camera.',
+    ['spectate.camera_lost'] = 'Another script took the camera. Spectating stopped.',
+    ['spectate.hud_gas'] = 'THR',
+    ['spectate.hud_brake'] = 'BRK',
+    ['spectate.hud_clutch'] = 'CLU',
+    ['spectate.hud_handbrake'] = 'HB',
+    ['spectate.hud_gear'] = 'Gear %s',
+    ['spectate.hud_angle'] = 'Angle',
   },
   es = {
     ['color.green'] = 'Verde',
@@ -1290,6 +1651,34 @@ local strings = {
     ['settings.toggle_key_cancel'] = 'CANCELAR',
     ['settings.toggle_key_saved'] = 'Tecla del menú asignada: %s.',
     ['settings.close_gas'] = 'Cerrar el menu al acelerar',
+    ['tab.spectate'] = 'Espectador',
+    ['spectate.hint'] = 'Elige un piloto y pulsa VER para seguirlo con una cámara cenital tipo dron.',
+    ['spectate.watching'] = 'Viendo a: %s',
+    ['spectate.with'] = 'En plano con: %s',
+    ['spectate.stop'] = 'DEJAR DE ESPECTAR',
+    ['spectate.show_title'] = 'Telemetría',
+    ['spectate.show_pedals'] = 'Pedales y freno de mano',
+    ['spectate.show_wheel'] = 'Volante',
+    ['spectate.camera_title'] = 'Cámara dron',
+    ['spectate.height'] = 'Altura',
+    ['spectate.pitch'] = 'Inclinación (90° = vertical)',
+    ['spectate.players_title'] = 'Pilotos',
+    ['spectate.empty'] = 'Ahora mismo no hay otros pilotos en el servidor.',
+    ['spectate.live'] = 'viendo',
+    ['spectate.start'] = 'VER',
+    ['spectate.companion_auto'] = 'SEGUNDO COCHE: AUTO',
+    ['spectate.companion_manual'] = 'SEGUNDO COCHE: FIJADO',
+    ['spectate.pits_note'] = 'Al empezar a espectar tu coche va a pits. Segundo coche: en auto se elige el más cercano a menos de 60 m; selecciona un piloto y pulsa el botón para fijarlo.',
+    ['spectate.not_available'] = 'Ese piloto ya no está disponible.',
+    ['spectate.target_left'] = 'El piloto que estabas viendo se ha ido. Cámara devuelta.',
+    ['spectate.camera_error'] = 'No se pudo controlar la cámara (%s). Se usa la de persecución.',
+    ['spectate.camera_lost'] = 'Otro script ha tomado la cámara. Se deja de espectar.',
+    ['spectate.hud_gas'] = 'ACEL',
+    ['spectate.hud_brake'] = 'FRENO',
+    ['spectate.hud_clutch'] = 'EMBR',
+    ['spectate.hud_handbrake'] = 'F.MANO',
+    ['spectate.hud_gear'] = 'Marcha %s',
+    ['spectate.hud_angle'] = 'Ángulo',
   },
 }
 
@@ -1477,6 +1866,8 @@ local TABS = {
     icon = { 'Layers', 'Grid', 'List', 'Folder' } },
   { id = 'teleport', label = 'tab.teleport', height = 540, draw = import('ui/tabs/teleport'),
     icon = { 'Crosshair', 'Target', 'Pin', 'Location' } },
+  { id = 'spectate', label = 'tab.spectate', height = 760, draw = import('ui/tabs/spectate'),
+    icon = { 'Camera', 'VideoCamera', 'Eye', 'Video' } },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
     icon = { 'Shield', 'Key', 'Lock', 'Hammer' },
     visible = function()
@@ -1849,6 +2240,171 @@ function M.drawWindow()
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 16)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
   ui.toolWindow('acs_menu/main', vec2(x, y), vec2(w, h), false, true, drawMenu)
+  ui.popStyleVar(2)
+  ui.popStyleColor(2)
+end
+
+return M
+end
+
+-- ===== modulo: ui/spectate_hud (src/ui/spectate_hud.lua) =====
+__modules['ui/spectate_hud'] = function()
+-- Ventana de telemetria del espectador (se ve aunque el menu este cerrado).
+-- Una columna por coche en el plano (objetivo y acompanante). Cada columna: cabecera,
+-- barras de pedales (casilla "pedales") y volante (casilla "volante").
+local spectate = import('features/spectate')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C = T.C
+
+local M = {}
+
+local COL_W = 230
+local GAP = 12
+local PAD = vec2(12, 10)
+local HEADER_H = 50
+local PEDALS_H = 132
+local WHEEL_H = 124
+local BAR_H = 92
+
+local NO_DATA = rgbm(0.35, 0.35, 0.40, 0.6)
+local TRACK = rgbm(1, 1, 1, 0.08)
+local WHEEL_RING = rgbm(0.92, 0.95, 0.925, 0.85)
+local PEDALS = {
+  { key = 'gas',       label = 'spectate.hud_gas',       color = rgbm(0.30, 0.90, 0.40, 1) },
+  { key = 'brake',     label = 'spectate.hud_brake',     color = rgbm(1.00, 0.30, 0.30, 1) },
+  { key = 'clutch',    label = 'spectate.hud_clutch',    color = rgbm(0.30, 0.60, 1.00, 1) },
+  { key = 'handbrake', label = 'spectate.hud_handbrake', color = rgbm(1.00, 0.70, 0.20, 1) },
+}
+
+local function screenSize()
+  local ok, info = pcall(ac.getUI)
+  if ok and info and info.windowSize and info.windowSize.x > 0 then
+    return info.windowSize.x, info.windowSize.y
+  end
+  return 1920, 1080
+end
+
+local function gearText(g)
+  if g == nil then return '-' end
+  if g < 0 then return 'R' end
+  if g == 0 then return 'N' end
+  return tostring(g)
+end
+
+local function textAt(text, pos, color, font)
+  ui.setCursor(pos)
+  if font then ui.pushFont(font) end
+  ui.textColored(text, color)
+  if font then ui.popFont() end
+end
+
+local function centeredText(text, centerX, y, color)
+  local w = T.textWidth(text)
+  textAt(text, vec2(centerX - w / 2, y), color)
+end
+
+local function drawHeader(index, t, origin)
+  local name = ac.getDriverName(index) or ''
+  textAt(name, origin, C.text, ui.Font.Title)
+  local line = string.format('%d km/h   %s   %s %d°', math.floor((t.speed or 0) + 0.5),
+      I18N.get('spectate.hud_gear', gearText(t.gear)), I18N.get('spectate.hud_angle'),
+      math.floor(math.abs(t.drift or 0) + 0.5))
+  textAt(line, origin + vec2(0, 26), C.dim)
+end
+
+local function drawPedals(t, origin)
+  local slotW = COL_W / #PEDALS
+  local barW = 22
+  for n, p in ipairs(PEDALS) do
+    local cx = origin.x + slotW * (n - 0.5)
+    local top = origin.y
+    local bottom = top + BAR_H
+    local x1, x2 = cx - barW / 2, cx + barW / 2
+    ui.drawRectFilled(vec2(x1, top), vec2(x2, bottom), TRACK, 4)
+    local v = t[p.key]
+    if v ~= nil then
+      v = math.max(0, math.min(1, v))
+      if v > 0.005 then
+        ui.drawRectFilled(vec2(x1, bottom - BAR_H * v), vec2(x2, bottom), p.color, 4)
+      end
+      centeredText(string.format('%d', math.floor(v * 100 + 0.5)), cx, bottom + 4, C.text)
+    else
+      ui.drawRectFilled(vec2(x1, top), vec2(x2, bottom), NO_DATA, 4)
+      centeredText('—', cx, bottom + 4, C.dim)
+    end
+    centeredText(I18N.get(p.label), cx, bottom + 20, C.dim)
+  end
+end
+
+-- Punto sobre la circunferencia: angulo 0 arriba, positivo en sentido horario.
+local function onCircle(c, r, a)
+  return c + vec2(math.sin(a) * r, -math.cos(a) * r)
+end
+
+local function drawWheel(t, origin)
+  local r = 44
+  local c = vec2(origin.x + COL_W / 2, origin.y + r + 4)
+  local steer = t.steer or 0
+  local a = math.rad(steer)
+  local ring = WHEEL_RING
+  ui.drawCircle(c, r, ring, 48, 7)
+  -- Radios: izquierda, derecha y abajo (como un volante de 3 brazos).
+  for _, off in ipairs({ -math.pi / 2, math.pi / 2, math.pi }) do
+    ui.drawLine(onCircle(c, 9, a + off), onCircle(c, r - 3, a + off), ring, 5)
+  end
+  ui.drawCircleFilled(c, 10, ring, 24)
+  -- Marca de centro arriba, en el color de acento.
+  ui.drawLine(onCircle(c, r - 6, a), onCircle(c, r + 4, a), C.accentHi, 7)
+  centeredText(string.format('%d°', math.floor(steer + 0.5)), c.x, c.y + r + 8, C.text)
+end
+
+local function columnHeight(s)
+  local h = HEADER_H
+  if s.showPedals then h = h + PEDALS_H end
+  if s.showWheel then h = h + WHEEL_H end
+  return h
+end
+
+local function drawColumn(index, x0, s)
+  local t = spectate.telemetryFor(index)
+  if not t then return end
+  local y = PAD.y
+  drawHeader(index, t, vec2(x0, y))
+  y = y + HEADER_H
+  if s.showPedals then
+    drawPedals(t, vec2(x0, y))
+    y = y + PEDALS_H
+  end
+  if s.showWheel then
+    drawWheel(t, vec2(x0, y))
+  end
+end
+
+function M.draw()
+  local data = spectate.data
+  local s = data.settings
+  if not data.active or not data.target then return end
+  if not s.showPedals and not s.showWheel then return end
+
+  local columns = { data.target }
+  if data.companion then columns[2] = data.companion end
+
+  local width = PAD.x * 2 + #columns * COL_W + (#columns - 1) * GAP
+  local height = PAD.y * 2 + columnHeight(s)
+  local sw, sh = screenSize()
+  -- Abajo a la derecha, separado del borde.
+  local position = vec2(math.max(0, sw - width - 24), math.max(0, sh - height - 120))
+
+  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
+  ui.toolWindow('acs_menu/spectate_hud', position, vec2(width, height), false, true, function()
+    for n, index in ipairs(columns) do
+      drawColumn(index, PAD.x + (n - 1) * (COL_W + GAP), s)
+    end
+  end)
   ui.popStyleVar(2)
   ui.popStyleColor(2)
 end
@@ -2401,6 +2957,122 @@ return function()
 end
 end
 
+-- ===== modulo: ui/tabs/spectate (src/ui/tabs/spectate.lua) =====
+__modules['ui/tabs/spectate'] = function()
+-- Pestana: espectador (elegir piloto, camara dron y que telemetria mostrar).
+local spectate = import('features/spectate')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+
+local data = spectate.data
+
+local function styledCheckbox(label, value)
+  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surface)
+  ui.pushStyleColor(ui.StyleColor.CheckMark, C.accentHi)
+  ui.pushStyleVar(ui.StyleVar.FrameRounding, 5)
+  local clicked = ui.checkbox(label, value)
+  ui.popStyleVar(1)
+  ui.popStyleColor(2)
+  return clicked
+end
+
+local function styledSlider(id, value, min, max, fmt)
+  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surface)
+  ui.pushStyleColor(ui.StyleColor.SliderGrab, C.accent)
+  ui.pushStyleColor(ui.StyleColor.SliderGrabActive, C.accentHi)
+  ui.pushStyleVar(ui.StyleVar.FrameRounding, 9)
+  ui.setNextItemWidth(ui.availableSpaceX())
+  local v, changed = ui.slider(id, value, min, max, fmt)
+  ui.popStyleVar(1)
+  ui.popStyleColor(3)
+  return v, changed
+end
+
+return function()
+  local s = data.settings
+  sectionTitle(I18N.get('tab.spectate'), C.accentHi)
+
+  -- Estado actual
+  if data.active then
+    smallText(I18N.get('spectate.watching', spectate.label(data.target)), C.accentHi)
+    if data.companion then
+      smallText(I18N.get('spectate.with', spectate.label(data.companion)))
+    end
+    ui.dummy(vec2(0, 4))
+    if styledButton(I18N.get('spectate.stop'), vec2(-0.1, 34), true) then spectate.stop() end
+  else
+    smallText(I18N.get('spectate.hint'))
+  end
+
+  -- Telemetria a mostrar (cada casilla por separado)
+  sectionTitle(I18N.get('spectate.show_title'), C.accentHi)
+  if styledCheckbox(I18N.get('spectate.show_pedals'), s.showPedals) then
+    s.showPedals = not s.showPedals
+    spectate.persist()
+  end
+  if styledCheckbox(I18N.get('spectate.show_wheel'), s.showWheel) then
+    s.showWheel = not s.showWheel
+    spectate.persist()
+  end
+
+  -- Camara
+  sectionTitle(I18N.get('spectate.camera_title'), C.accentHi)
+  smallText(I18N.get('spectate.height'))
+  local h, hChanged = styledSlider('##spect_height', s.height, 0.5, 2.5, '%.1fx')
+  if hChanged then s.height = h spectate.persist() end
+  smallText(I18N.get('spectate.pitch'))
+  local p, pChanged = styledSlider('##spect_pitch', s.pitch, 45, 88, '%.0f°')
+  if pChanged then s.pitch = p spectate.persist() end
+
+  -- Lista de pilotos
+  sectionTitle(I18N.get('spectate.players_title'), C.accentHi)
+  local players = spectate.players()
+  if #players == 0 then
+    smallText(I18N.get('spectate.empty'))
+    return
+  end
+
+  local selectedValid = false
+  for _, i in ipairs(players) do
+    if i == data.selected then selectedValid = true end
+  end
+  if not selectedValid then data.selected = nil end
+
+  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
+  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
+  local listHeight = math.max(64, ui.availableSpaceY() - 130)
+  ui.childWindow('acs_spectate_list', vec2(-0.1, listHeight), false, function()
+    for _, i in ipairs(players) do
+      local label = spectate.label(i)
+      if i == data.target then label = label .. '  (' .. I18N.get('spectate.live') .. ')' end
+      if styledButton(label .. '##spect_' .. i, vec2(-0.1, 30), data.selected == i) then
+        data.selected = i
+      end
+    end
+  end)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+
+  ui.dummy(vec2(0, 6))
+  local w = (ui.availableSpaceX() - 6) / 2
+  if styledButton(I18N.get('spectate.start'), vec2(w, 34), true,
+      data.selected == nil or data.selected == data.target) then
+    spectate.start(data.selected)
+  end
+  ui.sameLine(0, 6)
+  -- Segundo coche del plano: automatico (el mas cercano) o fijado a mano.
+  local manual = data.manualCompanion ~= nil
+  local companionLabel = manual and I18N.get('spectate.companion_manual') or I18N.get('spectate.companion_auto')
+  local canPin = data.selected ~= nil and data.selected ~= data.target
+  if styledButton(companionLabel .. '##spect_companion', vec2(w, 34), manual, not (manual or canPin)) then
+    data.manualCompanion = (not manual) and data.selected or nil
+  end
+  ui.dummy(vec2(0, 2))
+  smallText(I18N.get('spectate.pits_note'))
+end
+end
+
 -- ===== modulo: ui/tabs/teleport (src/ui/tabs/teleport.lua) =====
 __modules['ui/tabs/teleport'] = function()
 -- Pestana: reaparicion / TP y boton de retorno.
@@ -2740,16 +3412,22 @@ local car = import('features/car')
 local admin = import('features/admin')
 local layouts = import('features/layouts')
 local ghost = import('features/ghost')
+local spectate = import('features/spectate')
 local menu = import('ui/menu')
 local voteWindow = import('ui/vote_window')
 local ghostHud = import('ui/ghost_hud')
 local ghostConfirm = import('ui/ghost_confirm')
+local spectateHud = import('ui/spectate_hud')
 
 function script.update(dt)
   local sim = ac.getSim()
-  if sim.isReplayActive or sim.isPaused or sim.isInMainMenu then return end
+  if sim.isReplayActive or sim.isPaused or sim.isInMainMenu then
+    spectate.stop() -- devolver la camara a AC
+    return
+  end
   -- Cierre automatico al acelerar (se activa/desactiva en la pestana Ajustes).
-  if core.state.open and core.state.settings.closeOnGas then
+  -- Mientras se espectea no aplica: el coche propio esta en pits.
+  if core.state.open and core.state.settings.closeOnGas and not spectate.data.active then
     local car = ac.getCar(0)
     if car and car.gas > 0 then core.state.open = false end
   end
@@ -2759,6 +3437,7 @@ function script.update(dt)
   admin.update(dt, core.state.open and core.state.tab == 'admin')
   layouts.update(dt, core.state.open and core.state.tab == 'layouts')
   ghost.update(dt, core.state.open and core.state.tab == 'ghost')
+  spectate.update(dt)
 end
 
 function script.drawUI(dt)
@@ -2780,6 +3459,7 @@ function script.drawUI(dt)
   voteWindow.draw()
   ghostHud.draw()
   ghostConfirm.draw()
+  spectateHud.draw()
 end
 end
 import('__main')
