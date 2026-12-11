@@ -1,5 +1,5 @@
 -- ACS Drift by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-10 22:38).
+-- GENERADO EL (2026-12-11 15:41).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -1199,6 +1199,16 @@ function M.start(index)
   end
 end
 
+-- Cambia el foco a otro coche del plano sin salir del espectador (boton del ojo del HUD).
+-- Si el nuevo foco era el acompanante fijado, se intercambian: el anterior pasa a fijado.
+function M.focus(index)
+  if not data.active or index == data.target then return end
+  local previous = data.target
+  if data.manualCompanion == index then data.manualCompanion = previous end
+  data.selected = index
+  M.start(index)
+end
+
 function M.stop()
   if not data.active then return end
   releaseCamera()
@@ -1477,6 +1487,7 @@ local strings = {
     ['spectate.target_left'] = 'The driver you were watching left. Camera returned.',
     ['spectate.camera_error'] = 'Could not take control of the camera (%s). Using the chase camera.',
     ['spectate.camera_lost'] = 'Another script took the camera. Spectating stopped.',
+    ['spectate.hud_focus'] = 'Watch this driver',
     ['spectate.hud_gas'] = 'THR',
     ['spectate.hud_brake'] = 'BRK',
     ['spectate.hud_clutch'] = 'CLU',
@@ -1673,6 +1684,7 @@ local strings = {
     ['spectate.target_left'] = 'El piloto que estabas viendo se ha ido. Cámara devuelta.',
     ['spectate.camera_error'] = 'No se pudo controlar la cámara (%s). Se usa la de persecución.',
     ['spectate.camera_lost'] = 'Otro script ha tomado la cámara. Se deja de espectar.',
+    ['spectate.hud_focus'] = 'Ver a este piloto',
     ['spectate.hud_gas'] = 'ACEL',
     ['spectate.hud_brake'] = 'FRENO',
     ['spectate.hud_clutch'] = 'EMBR',
@@ -1867,7 +1879,7 @@ local TABS = {
   { id = 'teleport', label = 'tab.teleport', height = 540, draw = import('ui/tabs/teleport'),
     icon = { 'Crosshair', 'Target', 'Pin', 'Location' } },
   { id = 'spectate', label = 'tab.spectate', height = 760, draw = import('ui/tabs/spectate'),
-    icon = { 'Camera', 'VideoCamera', 'Eye', 'Video' } },
+    icon = { 'Eye', 'Binoculars', 'Search' } },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
     icon = { 'Shield', 'Key', 'Lock', 'Hammer' },
     visible = function()
@@ -2266,6 +2278,7 @@ local HEADER_H = 50
 local PEDALS_H = 132
 local WHEEL_H = 124
 local BAR_H = 92
+local EYE_W, EYE_H = 32, 24
 
 local NO_DATA = rgbm(0.35, 0.35, 0.40, 0.6)
 local TRACK = rgbm(1, 1, 1, 0.08)
@@ -2304,9 +2317,32 @@ local function centeredText(text, centerX, y, color)
   textAt(text, vec2(centerX - w / 2, y), color)
 end
 
+-- Boton del ojo: solo en los coches que NO son el foco (pulsarlo cambia el foco a ese coche).
+-- Que falte el boton ya indica cual es el piloto que se esta viendo.
+local function eyeButton(index, pos)
+  ui.setCursor(pos)
+  if T.styledButton('##spect_eye_' .. index, vec2(EYE_W, EYE_H), false) then
+    spectate.focus(index)
+  end
+  if ui.itemHovered() then
+    ui.setTooltip(I18N.get('spectate.hud_focus'))
+  end
+  local center = pos + vec2(EYE_W / 2, EYE_H / 2)
+  if not T.icon({ 'Eye' }, center, 16, C.text) then
+    centeredText('o', center.x, center.y - 8, C.text)
+  end
+end
+
 local function drawHeader(index, t, origin)
   local name = ac.getDriverName(index) or ''
+  local nameRight = origin.x + COL_W
+  if index ~= spectate.data.target then
+    eyeButton(index, vec2(origin.x + COL_W - EYE_W, origin.y))
+    nameRight = nameRight - EYE_W - 6
+  end
+  ui.pushClipRect(origin, vec2(nameRight, origin.y + 26), true)
   textAt(name, origin, C.text, ui.Font.Title)
+  ui.popClipRect()
   local line = string.format('%d km/h   %s   %s %d°', math.floor((t.speed or 0) + 0.5),
       I18N.get('spectate.hud_gear', gearText(t.gear)), I18N.get('spectate.hud_angle'),
       math.floor(math.abs(t.drift or 0) + 0.5))

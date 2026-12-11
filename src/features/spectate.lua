@@ -292,6 +292,16 @@ function M.start(index)
   end
 end
 
+-- Cambia el foco a otro coche del plano sin salir del espectador (boton del ojo del HUD).
+-- Si el nuevo foco era el acompanante fijado, se intercambian: el anterior pasa a fijado.
+function M.focus(index)
+  if not data.active or index == data.target then return end
+  local previous = data.target
+  if data.manualCompanion == index then data.manualCompanion = previous end
+  data.selected = index
+  M.start(index)
+end
+
 function M.stop()
   if not data.active then return end
   releaseCamera()

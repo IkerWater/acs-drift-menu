@@ -15,6 +15,7 @@ local HEADER_H = 50
 local PEDALS_H = 132
 local WHEEL_H = 124
 local BAR_H = 92
+local EYE_W, EYE_H = 32, 24
 
 local NO_DATA = rgbm(0.35, 0.35, 0.40, 0.6)
 local TRACK = rgbm(1, 1, 1, 0.08)
@@ -53,9 +54,32 @@ local function centeredText(text, centerX, y, color)
   textAt(text, vec2(centerX - w / 2, y), color)
 end
 
+-- Boton del ojo: solo en los coches que NO son el foco (pulsarlo cambia el foco a ese coche).
+-- Que falte el boton ya indica cual es el piloto que se esta viendo.
+local function eyeButton(index, pos)
+  ui.setCursor(pos)
+  if T.styledButton('##spect_eye_' .. index, vec2(EYE_W, EYE_H), false) then
+    spectate.focus(index)
+  end
+  if ui.itemHovered() then
+    ui.setTooltip(I18N.get('spectate.hud_focus'))
+  end
+  local center = pos + vec2(EYE_W / 2, EYE_H / 2)
+  if not T.icon({ 'Eye' }, center, 16, C.text) then
+    centeredText('o', center.x, center.y - 8, C.text)
+  end
+end
+
 local function drawHeader(index, t, origin)
   local name = ac.getDriverName(index) or ''
+  local nameRight = origin.x + COL_W
+  if index ~= spectate.data.target then
+    eyeButton(index, vec2(origin.x + COL_W - EYE_W, origin.y))
+    nameRight = nameRight - EYE_W - 6
+  end
+  ui.pushClipRect(origin, vec2(nameRight, origin.y + 26), true)
   textAt(name, origin, C.text, ui.Font.Title)
+  ui.popClipRect()
   local line = string.format('%d km/h   %s   %s %d°', math.floor((t.speed or 0) + 0.5),
       I18N.get('spectate.hud_gear', gearText(t.gear)), I18N.get('spectate.hud_angle'),
       math.floor(math.abs(t.drift or 0) + 0.5))
