@@ -33,7 +33,7 @@ end
 local storedSettings = ac.storage({
   language = 'en',
   accentIndex = 5, -- rojo (T.DEFAULT_ACCENT)
-  bgAlpha = 0.15,
+  bgAlpha = 0.5,
   closeOnGas = false,
   posX = 0.5,
   posY = 0.5,
@@ -51,7 +51,7 @@ end
 local function normalizedAlpha(value)
   if type(value) ~= 'number' or value ~= value
       or value == math.huge or value == -math.huge then
-    return 0.15
+    return 0.5
   end
   return math.max(0.15, math.min(1, value)) -- minimo 15%: el fondo nunca es invisible
 end
