@@ -75,7 +75,7 @@ return function()
     -- Ocupa el hueco que queda (como skins/coches), reservando sitio para los botones
     -- de cargar/borrar y recargar de debajo, asi la pestana no necesita scroll general.
     local listHeight = math.max(64, ui.availableSpaceY() - 100)
-    ui.childWindow('acs_ghost_list', vec2(-0.1, listHeight), false, function()
+    ui.childWindow('cp_ghost_list', vec2(-0.1, listHeight), false, function()
       for _, g in ipairs(data.list) do
         local label = string.format('%s  ·  %s  ·  %s', g.author, g.car, ghost.durationText(g.durationMs))
         if g.id == loadedId then label = label .. '  (' .. I18N.get('ghost.loaded') .. ')' end

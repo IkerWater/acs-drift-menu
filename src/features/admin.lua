@@ -52,7 +52,7 @@ function M.request()
   if not ok then
     state.pluginConnection = 'unavailable'
     state.statusRequestPending = false
-    ac.log('[ACS Menu] Admin status request failed: ' .. tostring(err))
+    ac.log('[ClippingPoint] Admin status request failed: ' .. tostring(err))
   end
 end
 

@@ -81,7 +81,7 @@ return function()
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
   local listHeight = math.max(64, ui.availableSpaceY() - 130)
-  ui.childWindow('acs_spectate_list', vec2(-0.1, listHeight), false, function()
+  ui.childWindow('cp_spectate_list', vec2(-0.1, listHeight), false, function()
     for _, i in ipairs(players) do
       local label = spectate.label(i)
       if i == data.target then label = label .. '  (' .. I18N.get('spectate.live') .. ')' end

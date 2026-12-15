@@ -6,7 +6,7 @@ local M = {}
 
 -- Boton configurable para volver al punto guardado (se asigna en la pestana TP).
 -- El id debe ser unico; CSP guarda la asignacion por id.
-M.returnButton = ac.ControlButton('__ACS_DRIFT_RETURN')
+M.returnButton = ac.ControlButton('__CLIPPINGPOINT_RETURN')
 
 function M.savePoint()
   local car = ac.getCar(0)

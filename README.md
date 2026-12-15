@@ -1,6 +1,6 @@
-# ACS Drift by Water v1.1
+# ClippingPoint by Water v1.1
 
-**ACS Drift** es un menú para Assetto Corsa pensado para las sesiones de drift en
+**ClippingPoint** es un menú para Assetto Corsa pensado para las sesiones de drift en
 servidores online. Reúne en una sola ventana lo que un piloto necesita durante la
 sesión —cambiar de coche, votar el circuito, probar una skin o volver a un punto
 seguro— y, para quien administra el servidor, las herramientas para gestionarlo
@@ -32,7 +32,9 @@ servidor muestran un aviso de conexión.
   coche va a pits. Dos casillas independientes muestran su telemetría: barras de acelerador,
   freno, embrague y freno de mano, y un esquema del volante con su giro. El freno, el
   embrague y el freno de mano solo se ven en pilotos que tienen el menú cargado; el resto
-  llega por la red de AC.
+  llega por la red de AC. Si los dos coches del plano se tocan, el fondo de la telemetría
+  parpadea dos veces en rojo (lo avisa el menú del propio piloto, así que basta con que uno
+  de los dos lo tenga cargado).
 - **Administración:** las opciones de admin solo aparecen para los administradores
   reconocidos, y permiten cambiar de preset del servidor con aviso previo a todos los
   jugadores.

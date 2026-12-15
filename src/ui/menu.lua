@@ -179,13 +179,33 @@ local function screenSize()
   return 1920, 1080
 end
 
+-- Titulo "ClippingPoint": "Clipping" en color de texto y "Point" en el acento.
+local TITLE_A, TITLE_B, TITLE_SIZE = 'Clipping', 'Point', 35
+local titleWidthA, titleWidthB
+
+local function measureTitle(text, fallback)
+  if ui.measureDWriteText then
+    local ok, size = pcall(ui.measureDWriteText, text, TITLE_SIZE)
+    if ok and size and size.x > 0 then return math.ceil(size.x) end
+  end
+  return fallback
+end
+
 local function header()
   ui.dummy(vec2(0, 2))
-  local titleWidth, versionWidth, gap, rowHeight = 164, 42, 4, 42
+  if not titleWidthA then
+    titleWidthA = measureTitle(TITLE_A, 136)
+    titleWidthB = measureTitle(TITLE_B, 86)
+  end
+  local versionWidth, gap, rowHeight = 42, 4, 42
+  local titleWidth = titleWidthA + titleWidthB
   local leftSpace = math.max(0, (ui.availableSpaceX() - titleWidth) / 2)
   ui.indent(leftSpace)
-  ui.dwriteTextAligned('ACS DRIFT', 35, ui.Alignment.Start, ui.Alignment.Center,
-      vec2(titleWidth, rowHeight), false, C.text)
+  ui.dwriteTextAligned(TITLE_A, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
+      vec2(titleWidthA, rowHeight), false, C.text)
+  ui.sameLine(0, 0)
+  ui.dwriteTextAligned(TITLE_B, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
+      vec2(titleWidthB, rowHeight), false, C.accentHi)
   ui.sameLine(0, gap)
   ui.dwriteTextAligned(CONFIG.version, 16, ui.Alignment.Start, ui.Alignment.End,
       vec2(versionWidth, rowHeight), false, C.accentHi)
@@ -274,7 +294,7 @@ local function drawStatus()
     ui.dummy(vec2(0, 8))
     ui.pushStyleColor(ui.StyleColor.ChildBg, C.surface)
     ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    ui.childWindow('acs_status', vec2(-0.1, 46), false, function()
+    ui.childWindow('cp_status', vec2(-0.1, 46), false, function()
       ui.dummy(vec2(0, 2))
       ui.indent(8)
       ui.pushFont(ui.Font.Small)
@@ -303,7 +323,7 @@ local function drawMainColumn(activeTab)
   local reservedHeight = FOOTER_HEIGHT + STATUS_HEIGHT
   local contentHeight = math.max(1,
       ui.availableSpaceY() - reservedHeight - CONTENT_BOTTOM_MARGIN)
-  ui.childWindow('acs_menu_tab_content', vec2(-0.1, contentHeight), false, function()
+  ui.childWindow('cp_menu_tab_content', vec2(-0.1, contentHeight), false, function()
     if activeTab then activeTab.draw() end
   end)
 
@@ -344,7 +364,7 @@ local function drawMenu()
   -- Columna principal primero...
   local mainX = SIDEBAR_W + SIDEBAR_GAP
   ui.setCursor(vec2(mainX, PAD_Y))
-  ui.childWindow('acs_menu_main', vec2(winSize.x - mainX - PAD_X, winSize.y - PAD_Y * 2),
+  ui.childWindow('cp_menu_main', vec2(winSize.x - mainX - PAD_X, winSize.y - PAD_Y * 2),
       false, NO_SCROLL, function() drawMainColumn(activeTab) end)
   ui.popStyleColor(1)
 
@@ -353,7 +373,7 @@ local function drawMenu()
   -- ChildBg transparente: el fondo lo pinta drawSidebar (si no, la opacidad se sumaria dos veces).
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 16)
-  ui.childWindow('acs_menu_sidebar', vec2(sidebarW, winSize.y), false, NO_SCROLL, function()
+  ui.childWindow('cp_menu_sidebar', vec2(sidebarW, winSize.y), false, NO_SCROLL, function()
     drawSidebar(tabs, sidebarW, winSize.y, sidebarHover)
   end)
   ui.popStyleVar(2)
@@ -396,7 +416,7 @@ function M.drawWindow()
   ui.pushStyleColor(ui.StyleColor.Border, C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 16)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('acs_menu/main', vec2(x, y), vec2(w, h), false, true, drawMenu)
+  ui.toolWindow('clippingpoint/main', vec2(x, y), vec2(w, h), false, true, drawMenu)
   ui.popStyleVar(2)
   ui.popStyleColor(2)
 end

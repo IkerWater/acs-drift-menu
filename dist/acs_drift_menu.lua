@@ -1,5 +1,5 @@
--- ACS Drift by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-11 15:41).
+-- ClippingPoint by Water - script ONLINE para CSP
+-- GENERADO EL (2026-12-15 12:43).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -72,13 +72,13 @@ end
 
 local storedSettings = ac.storage({
   language = 'en',
-  accentIndex = 1,
+  accentIndex = 5, -- rojo (T.DEFAULT_ACCENT)
   bgAlpha = 0.15,
   closeOnGas = false,
   posX = 0.5,
   posY = 0.5,
   toggleKeyName = 'M',
-}, 'acsDriftMenu.')
+}, 'clippingPoint.')
 
 local function normalizedPosition(value)
   if type(value) ~= 'number' or value ~= value
@@ -100,7 +100,7 @@ local language = storedSettings.language
 if language ~= 'en' and language ~= 'es' then language = 'en' end
 
 local accentIndex = storedSettings.accentIndex
-if type(accentIndex) ~= 'number' or accentIndex ~= accentIndex then accentIndex = 1 end
+if type(accentIndex) ~= 'number' or accentIndex ~= accentIndex then accentIndex = 5 end
 accentIndex = math.max(1, math.min(5, math.floor(accentIndex)))
 
 local closeOnGas = storedSettings.closeOnGas
@@ -158,7 +158,7 @@ end
 
 function M.notify(text)
   M.state.message, M.state.messageTime = text, os.clock()
-  ac.log('[ACS Menu] ' .. text)
+  ac.log('[ClippingPoint] ' .. text)
 end
 
 -- Ejecuta fn protegida; si falla, avisa en el menu y devuelve false.
@@ -230,7 +230,7 @@ function M.request()
   if not ok then
     state.pluginConnection = 'unavailable'
     state.statusRequestPending = false
-    ac.log('[ACS Menu] Admin status request failed: ' .. tostring(err))
+    ac.log('[ClippingPoint] Admin status request failed: ' .. tostring(err))
   end
 end
 
@@ -426,7 +426,7 @@ local ghost = {
   pendingClosedAt = -10,
   pollTimer = 0, statusTimer = 0,
   selected = nil, confirmDelete = nil,
-  recButton = ac.ControlButton('__ACS_DRIFT_GHOST_REC'),
+  recButton = ac.ControlButton('__CLIPPINGPOINT_GHOST_REC'),
 }
 M.data = ghost
 
@@ -498,7 +498,7 @@ local function send(action, id)
   end)
   if not ok then
     core.notify(I18N.get('ghost.action_error', tostring(err)))
-    ac.log('[ACS Menu] Ghost action failed: ' .. tostring(err))
+    ac.log('[ClippingPoint] Ghost action failed: ' .. tostring(err))
     return false
   end
   ghost.statusTimer = 0.5 -- confirmar el estado enseguida
@@ -727,7 +727,7 @@ local function sendAction(action, id)
   end)
   if not ok then
     core.notify(I18N.get('track.action_error', tostring(err)))
-    ac.log('[ACS Menu] Track vote action failed: ' .. tostring(err))
+    ac.log('[ClippingPoint] Track vote action failed: ' .. tostring(err))
     return false
   end
   mapvote.pollTimer = 0.4
@@ -930,7 +930,7 @@ local stored = ac.storage({
   showWheel = true,
   height = 1.0,   -- multiplicador de altura de la camara
   pitch = 75,     -- inclinacion en grados (90 = vertical)
-}, 'acsDriftMenu.spect.')
+}, 'clippingPoint.spect.')
 
 local function clamp(v, lo, hi)
   if type(v) ~= 'number' or v ~= v then return lo end
@@ -944,6 +944,7 @@ local data = {
   manualCompanion = nil, -- nil = automatico
   selected = nil,      -- seleccion en la lista de la pestana
   telemetry = {},      -- [carIndex] = { gas, brake, clutch, handbrake, steer, at }
+  contactAt = nil,     -- os.clock() del ultimo contacto entre los coches del plano
   subscribers = {},    -- [sessionID] = os.clock() de la ultima suscripcion
   settings = {
     showPedals = stored.showPedals ~= false,
@@ -1037,6 +1038,80 @@ local function updateEmitter(dt)
     handbrake = byte01(me.handbrake),
     steer = math.floor(clamp(me.steer, -32000, 32000) + 0.5),
   })
+end
+
+-- ------------------------------------------------------------------ contactos
+-- La fisica de los coches remotos no se simula en el equipo del espectador, asi que no ve
+-- sus choques: cada piloto avisa de los suyos (ACP_SpecContact) y el espectador hace
+-- parpadear la telemetria si el contacto es entre los dos coches del plano. Se envia el
+-- sessionID del otro coche: los indices de coche son distintos en cada cliente.
+local CONTACT_RANGE = 10     -- m: el coche tocado tiene que estar a esta distancia
+local CONTACT_COOLDOWN = 1   -- s entre avisos de la misma pareja (al enviar y al recibir)
+
+local function indexOfSession(id)
+  for i = 1, ac.getSim().carsCount - 1 do
+    local car = ac.getCar(i)
+    if car and car.isConnected and car.sessionID == id then return i end
+  end
+  return nil
+end
+
+local contactSeen = {} -- [clave de la pareja] = os.clock() del ultimo aviso mostrado
+local contactEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_SpecContact'),
+  other = ac.StructItem.uint8(),
+}, function(sender, message)
+  if sender == nil or sender.index == 0 or not data.active then return end
+  local a, b = sender.index, indexOfSession(message.other)
+  local t, c = data.target, data.companion
+  if not b or not c or not ((a == t and b == c) or (a == c and b == t)) then return end
+  -- Si los dos pilotos llevan el menu, el mismo contacto llega dos veces.
+  local key = math.min(a, b) * 256 + math.max(a, b)
+  local now = os.clock()
+  if contactSeen[key] and now - contactSeen[key] < CONTACT_COOLDOWN then return end
+  contactSeen[key] = now
+  data.contactAt = now
+end)
+
+-- Coche con el que acabamos de chocar. collidedWith solo dice "0 = pista, otro = coche", sin
+-- garantizar si es el indice o el indice + 1: se prueban los dos y se elige el mas cercano;
+-- si ninguno encaja, el coche mas cercano dentro del radio.
+local function contactPartner()
+  local me = ac.getCar(0)
+  if not me then return nil end
+  local hint = me.collidedWith or 0
+  if hint == 0 then return nil end
+  local count = ac.getSim().carsCount
+  local best, bestDist
+  local function consider(i)
+    if i < 1 or i >= count then return end
+    local car = ac.getCar(i)
+    if not car or not car.isConnected then return end
+    local d = car.position:distance(me.position)
+    if d <= CONTACT_RANGE and (not bestDist or d < bestDist) then best, bestDist = car, d end
+  end
+  consider(hint)
+  consider(hint - 1)
+  if not best then
+    for i = 1, count - 1 do consider(i) end
+  end
+  return best
+end
+
+local contactSent = {} -- [sessionID del otro coche] = os.clock()
+local function onOwnCollision()
+  local other = contactPartner()
+  if not other then return end
+  local now = os.clock()
+  local last = contactSent[other.sessionID]
+  if last and now - last < CONTACT_COOLDOWN then return end
+  contactSent[other.sessionID] = now
+  pcall(contactEvent, { other = other.sessionID })
+end
+
+-- Se llama una vez al empezar cada choque (no en cada frame que dura).
+if ac.onCarCollision then
+  pcall(ac.onCarCollision, 0, function() pcall(onOwnCollision) end)
 end
 
 local subTimer = 0
@@ -1185,11 +1260,12 @@ function M.start(index)
   end
   if not data.active then teleport.teleportToPits() end
   data.active, data.target = true, index
+  data.contactAt = nil
   cam.pos = nil
   subTimer = 0
   pcall(ac.focusCar, index)
   if not camera then
-    local ok, grabbed, err = pcall(ac.grabCamera, 'ACS Drift spectate')
+    local ok, grabbed, err = pcall(ac.grabCamera, 'ClippingPoint spectate')
     if ok and grabbed then
       camera = grabbed
     else
@@ -1256,7 +1332,7 @@ local M = {}
 
 -- Boton configurable para volver al punto guardado (se asigna en la pestana TP).
 -- El id debe ser unico; CSP guarda la asignacion por id.
-M.returnButton = ac.ControlButton('__ACS_DRIFT_RETURN')
+M.returnButton = ac.ControlButton('__CLIPPINGPOINT_RETURN')
 
 function M.savePoint()
   local car = ac.getCar(0)
@@ -1311,12 +1387,12 @@ local strings = {
     ['tab.teleport'] = 'TP',
     ['tab.settings'] = 'Settings',
     ['tab.admin'] = 'Admin',
-    ['menu.footer'] = '[%s] to open/close | ACS Drift by Water',
+    ['menu.footer'] = '[%s] to open/close | ClippingPoint by Water',
     ['car.title'] = 'Car',
     ['car.loading'] = 'Loading available cars...',
     ['car.server_error'] = 'Could not reach the server.',
     ['common.retry'] = 'RETRY',
-    ['plugin.connection_warning'] = 'Cannot connect to the ACS Drift server plugin. It may not be installed or enabled on this server.',
+    ['plugin.connection_warning'] = 'Cannot connect to the ClippingPoint server plugin. It may not be installed or enabled on this server.',
     ['plugin.retry'] = 'RETRY CONNECTION',
     ['common.unavailable'] = 'unavailable',
     ['common.sent'] = 'Sent: %s',
@@ -1508,12 +1584,12 @@ local strings = {
     ['tab.teleport'] = 'TP',
     ['tab.settings'] = 'Ajustes',
     ['tab.admin'] = 'Admin',
-    ['menu.footer'] = '[%s] para abrir/cerrar | ACS Drift by Water',
+    ['menu.footer'] = '[%s] para abrir/cerrar | ClippingPoint by Water',
     ['car.title'] = 'Coche',
     ['car.loading'] = 'Consultando coches disponibles...',
     ['car.server_error'] = 'No se pudo consultar el servidor.',
     ['common.retry'] = 'REINTENTAR',
-    ['plugin.connection_warning'] = 'No se puede conectar con el plugin de ACS Drift del servidor. Puede que no esté instalado o habilitado.',
+    ['plugin.connection_warning'] = 'No se puede conectar con el plugin de ClippingPoint del servidor. Puede que no esté instalado o habilitado.',
     ['plugin.retry'] = 'REINTENTAR CONEXIÓN',
     ['common.unavailable'] = 'no disponible',
     ['common.sent'] = 'Enviado: %s',
@@ -1786,7 +1862,7 @@ function M.draw()
   ui.pushStyleColor(ui.StyleColor.Border, C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow('acs_menu/ghost_confirm', position, vec2(width, height), false, true, function()
+  ui.toolWindow('clippingpoint/ghost_confirm', position, vec2(width, height), false, true, function()
     sectionTitle(I18N.get('ghost.confirm_title'), C.accentHi)
     smallText(I18N.get('ghost.confirm_text', ghost.formatTime(pending.seconds)), C.text)
     ui.dummy(vec2(0, 6))
@@ -1837,7 +1913,7 @@ function M.draw()
   ui.pushStyleColor(ui.StyleColor.Border, rgbm(1, 0.25, 0.25, 0.9))
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(12, 8))
-  ui.toolWindow('acs_menu/ghost_rec', position, vec2(width, height), false, true, function()
+  ui.toolWindow('clippingpoint/ghost_rec', position, vec2(width, height), false, true, function()
     ui.pushStyleColor(ui.StyleColor.Text, rgbm(1, 0.35, 0.35, 1))
     ui.pushFont(ui.Font.Title)
     ui.text(I18N.get('ghost.hud_rec', ghost.formatTime(ghost.recSeconds())))
@@ -2034,13 +2110,33 @@ local function screenSize()
   return 1920, 1080
 end
 
+-- Titulo "ClippingPoint": "Clipping" en color de texto y "Point" en el acento.
+local TITLE_A, TITLE_B, TITLE_SIZE = 'Clipping', 'Point', 35
+local titleWidthA, titleWidthB
+
+local function measureTitle(text, fallback)
+  if ui.measureDWriteText then
+    local ok, size = pcall(ui.measureDWriteText, text, TITLE_SIZE)
+    if ok and size and size.x > 0 then return math.ceil(size.x) end
+  end
+  return fallback
+end
+
 local function header()
   ui.dummy(vec2(0, 2))
-  local titleWidth, versionWidth, gap, rowHeight = 164, 42, 4, 42
+  if not titleWidthA then
+    titleWidthA = measureTitle(TITLE_A, 136)
+    titleWidthB = measureTitle(TITLE_B, 86)
+  end
+  local versionWidth, gap, rowHeight = 42, 4, 42
+  local titleWidth = titleWidthA + titleWidthB
   local leftSpace = math.max(0, (ui.availableSpaceX() - titleWidth) / 2)
   ui.indent(leftSpace)
-  ui.dwriteTextAligned('ACS DRIFT', 35, ui.Alignment.Start, ui.Alignment.Center,
-      vec2(titleWidth, rowHeight), false, C.text)
+  ui.dwriteTextAligned(TITLE_A, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
+      vec2(titleWidthA, rowHeight), false, C.text)
+  ui.sameLine(0, 0)
+  ui.dwriteTextAligned(TITLE_B, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
+      vec2(titleWidthB, rowHeight), false, C.accentHi)
   ui.sameLine(0, gap)
   ui.dwriteTextAligned(CONFIG.version, 16, ui.Alignment.Start, ui.Alignment.End,
       vec2(versionWidth, rowHeight), false, C.accentHi)
@@ -2129,7 +2225,7 @@ local function drawStatus()
     ui.dummy(vec2(0, 8))
     ui.pushStyleColor(ui.StyleColor.ChildBg, C.surface)
     ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    ui.childWindow('acs_status', vec2(-0.1, 46), false, function()
+    ui.childWindow('cp_status', vec2(-0.1, 46), false, function()
       ui.dummy(vec2(0, 2))
       ui.indent(8)
       ui.pushFont(ui.Font.Small)
@@ -2158,7 +2254,7 @@ local function drawMainColumn(activeTab)
   local reservedHeight = FOOTER_HEIGHT + STATUS_HEIGHT
   local contentHeight = math.max(1,
       ui.availableSpaceY() - reservedHeight - CONTENT_BOTTOM_MARGIN)
-  ui.childWindow('acs_menu_tab_content', vec2(-0.1, contentHeight), false, function()
+  ui.childWindow('cp_menu_tab_content', vec2(-0.1, contentHeight), false, function()
     if activeTab then activeTab.draw() end
   end)
 
@@ -2199,7 +2295,7 @@ local function drawMenu()
   -- Columna principal primero...
   local mainX = SIDEBAR_W + SIDEBAR_GAP
   ui.setCursor(vec2(mainX, PAD_Y))
-  ui.childWindow('acs_menu_main', vec2(winSize.x - mainX - PAD_X, winSize.y - PAD_Y * 2),
+  ui.childWindow('cp_menu_main', vec2(winSize.x - mainX - PAD_X, winSize.y - PAD_Y * 2),
       false, NO_SCROLL, function() drawMainColumn(activeTab) end)
   ui.popStyleColor(1)
 
@@ -2208,7 +2304,7 @@ local function drawMenu()
   -- ChildBg transparente: el fondo lo pinta drawSidebar (si no, la opacidad se sumaria dos veces).
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 16)
-  ui.childWindow('acs_menu_sidebar', vec2(sidebarW, winSize.y), false, NO_SCROLL, function()
+  ui.childWindow('cp_menu_sidebar', vec2(sidebarW, winSize.y), false, NO_SCROLL, function()
     drawSidebar(tabs, sidebarW, winSize.y, sidebarHover)
   end)
   ui.popStyleVar(2)
@@ -2251,7 +2347,7 @@ function M.drawWindow()
   ui.pushStyleColor(ui.StyleColor.Border, C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 16)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('acs_menu/main', vec2(x, y), vec2(w, h), false, true, drawMenu)
+  ui.toolWindow('clippingpoint/main', vec2(x, y), vec2(w, h), false, true, drawMenu)
   ui.popStyleVar(2)
   ui.popStyleColor(2)
 end
@@ -2279,6 +2375,12 @@ local PEDALS_H = 132
 local WHEEL_H = 124
 local BAR_H = 92
 local EYE_W, EYE_H = 32, 24
+
+-- Contacto entre los dos coches del plano: el fondo parpadea en rojo FLASH_PULSES veces.
+local FLASH_TIME = 0.7
+local FLASH_PULSES = 2
+local FLASH_BG = rgbm(0.75, 0.06, 0.06, 0.92)
+local FLASH_BORDER = rgbm(1.00, 0.20, 0.20, 1)
 
 local NO_DATA = rgbm(0.35, 0.35, 0.40, 0.6)
 local TRACK = rgbm(1, 1, 1, 0.08)
@@ -2395,6 +2497,20 @@ local function drawWheel(t, origin)
   centeredText(string.format('%d°', math.floor(steer + 0.5)), c.x, c.y + r + 8, C.text)
 end
 
+-- 0..1: intensidad del parpadeo rojo (|sin| da un pulso por cada medio periodo).
+local function flashAmount()
+  local at = spectate.data.contactAt
+  if not at then return 0 end
+  local e = os.clock() - at
+  if e < 0 or e >= FLASH_TIME then return 0 end
+  return math.abs(math.sin(e / FLASH_TIME * FLASH_PULSES * math.pi))
+end
+
+local function mix(a, b, k)
+  return rgbm(a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k,
+      a.mult + (b.mult - a.mult) * k)
+end
+
 local function columnHeight(s)
   local h = HEADER_H
   if s.showPedals then h = h + PEDALS_H end
@@ -2432,11 +2548,12 @@ function M.draw()
   -- Abajo a la derecha, separado del borde.
   local position = vec2(math.max(0, sw - width - 24), math.max(0, sh - height - 120))
 
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
+  local flash = flashAmount()
+  ui.pushStyleColor(ui.StyleColor.WindowBg, flash > 0 and mix(C.bg, FLASH_BG, flash) or C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, flash > 0 and mix(C.accent, FLASH_BORDER, flash) or C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('acs_menu/spectate_hud', position, vec2(width, height), false, true, function()
+  ui.toolWindow('clippingpoint/spectate_hud', position, vec2(width, height), false, true, function()
     for n, index in ipairs(columns) do
       drawColumn(index, PAD.x + (n - 1) * (COL_W + GAP), s)
     end
@@ -2497,7 +2614,7 @@ return function()
   else
     ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
     ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    ui.childWindow('acs_admin_presets', vec2(-0.1, 190), false, function()
+    ui.childWindow('cp_admin_presets', vec2(-0.1, 190), false, function()
       for _, preset in ipairs(data.presets) do
         local label = preset.name
         if preset.current then
@@ -2577,7 +2694,7 @@ return function()
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
   local listHeight = math.max(120, ui.availableSpaceY() - 62)
-  ui.childWindow('acs_car_list', vec2(-0.1, listHeight), false, function()
+  ui.childWindow('cp_car_list', vec2(-0.1, listHeight), false, function()
     for _, c in ipairs(cars.list) do
       local buttonPos = ui.getCursor()
       local label = '          ' .. I18N.get('car.free', c.name, c.free, c.total, c.id)
@@ -2692,7 +2809,7 @@ return function()
     -- Ocupa el hueco que queda (como skins/coches), reservando sitio para los botones
     -- de cargar/borrar y recargar de debajo, asi la pestana no necesita scroll general.
     local listHeight = math.max(64, ui.availableSpaceY() - 100)
-    ui.childWindow('acs_ghost_list', vec2(-0.1, listHeight), false, function()
+    ui.childWindow('cp_ghost_list', vec2(-0.1, listHeight), false, function()
       for _, g in ipairs(data.list) do
         local label = string.format('%s  ·  %s  ·  %s', g.author, g.car, ghost.durationText(g.durationMs))
         if g.id == loadedId then label = label .. '  (' .. I18N.get('ghost.loaded') .. ')' end
@@ -2766,7 +2883,7 @@ return function()
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
   local listHeight = math.max(120, ui.availableSpaceY() - 140)
-  ui.childWindow('acs_layout_list', vec2(-0.1, listHeight), false, function()
+  ui.childWindow('cp_layout_list', vec2(-0.1, listHeight), false, function()
     for _, layout in ipairs(state.layouts) do
       if styledButton(layout.name .. '##layout_' .. layout.name,
           vec2(-0.1, 32), state.selected == layout.name) then
@@ -2959,7 +3076,7 @@ return function()
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
   local listHeight = math.max(120, ui.availableSpaceY() - 62)
-  ui.childWindow('acs_skin_list', vec2(-0.1, listHeight), false, function()
+  ui.childWindow('cp_skin_list', vec2(-0.1, listHeight), false, function()
     for i, s in ipairs(skinState.skins) do
       local buttonPos = ui.getCursor()
       local label = '          ' .. s.label .. '##skin_' .. s.id
@@ -3078,7 +3195,7 @@ return function()
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
   local listHeight = math.max(64, ui.availableSpaceY() - 130)
-  ui.childWindow('acs_spectate_list', vec2(-0.1, listHeight), false, function()
+  ui.childWindow('cp_spectate_list', vec2(-0.1, listHeight), false, function()
     for _, i in ipairs(players) do
       local label = spectate.label(i)
       if i == data.target then label = label .. '  (' .. I18N.get('spectate.live') .. ')' end
@@ -3216,7 +3333,7 @@ return function()
   ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
   ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
   local listHeight = math.max(120, ui.availableSpaceY() - 160)
-  ui.childWindow('acs_map_list', vec2(-0.1, listHeight), false, function()
+  ui.childWindow('cp_map_list', vec2(-0.1, listHeight), false, function()
     local shown = 0
     for _, e in ipairs(mapvote.tracks) do
       if needle == '' or string.find(string.lower(e.name), needle, 1, true) then
@@ -3260,8 +3377,8 @@ M.C = {
   bg        = rgbm(0.045, 0.045, 0.070, 0.96),
   surface   = rgbm(0.100, 0.100, 0.150, 1.00),
   surfaceHi = rgbm(0.150, 0.140, 0.220, 1.00),
-  accent    = rgbm(0.120, 0.500, 0.280, 0.80),
-  accentHi  = rgbm(0.250, 0.950, 0.480, 1.00),
+  accent    = rgbm(0.600, 0.100, 0.100, 0.80),
+  accentHi  = rgbm(1.000, 0.200, 0.200, 1.00),
   text      = rgbm(0.920, 0.950, 0.925, 1.00),
   dim       = rgbm(0.620, 0.680, 0.635, 1.00),
 }
@@ -3270,7 +3387,7 @@ local C = M.C
 -- RGB base del fondo (sin alpha) para poder recalcular al cambiar transparencia.
 local BG_R, BG_G, BG_B = 0.045, 0.045, 0.070
 
--- Presets de color de acento. Mismo estilo que el verde original: tono oscuro
+-- Presets de color de acento (por defecto el rojo, T.DEFAULT_ACCENT). Tono oscuro
 -- para botones/bordes (c) y version viva para hover y detalles (hi).
 M.ACCENTS = {
   { name = 'color.green',  c = rgbm(0.120, 0.500, 0.280, 0.80), hi = rgbm(0.250, 0.950, 0.480, 1.00) },
@@ -3280,8 +3397,11 @@ M.ACCENTS = {
   { name = 'color.red',    c = rgbm(0.600, 0.100, 0.100, 0.80), hi = rgbm(1.000, 0.200, 0.200, 1.00) },
 }
 
+-- Indice del acento por defecto (rojo). Debe coincidir con accentIndex en core.lua.
+M.DEFAULT_ACCENT = 5
+
 function M.applyAccent(index)
-  local a = M.ACCENTS[index] or M.ACCENTS[1]
+  local a = M.ACCENTS[index] or M.ACCENTS[M.DEFAULT_ACCENT]
   C.accent, C.accentHi = a.c, a.hi
 end
 
@@ -3408,7 +3528,7 @@ function M.draw()
   ui.pushStyleColor(ui.StyleColor.Border, C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow('acs_menu/track_vote', position, vec2(width, height), false, true, function()
+  ui.toolWindow('clippingpoint/track_vote', position, vec2(width, height), false, true, function()
     sectionTitle(I18N.get('track.vote_active'), C.accentHi)
     ui.pushFont(ui.Font.Small)
     ui.textWrapped(status.proposal.name)

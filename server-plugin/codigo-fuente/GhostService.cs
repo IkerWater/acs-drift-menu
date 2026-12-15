@@ -130,7 +130,7 @@ public class GhostService : BackgroundService
                 Id = (ushort)Math.Clamp(id, 0, ushort.MaxValue)
             });
         }
-        catch (Exception ex) { Log.Debug(ex, "ACS Drift Server: could not send ghost state to {Name}", client.Name); }
+        catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not send ghost state to {Name}", client.Name); }
     }
 
     private static void Fail(ACTcpClient client, byte code, string message)
@@ -218,7 +218,7 @@ public class GhostService : BackgroundService
             _recSkin = car.Skin;
             SendState(client, StateRecording, 0, 0, 0);
             Broadcast($"{_recAuthor} is recording a ghost lap.");
-            Log.Information("ACS Drift Server: ghost recording started by {Name} ({Car})", _recAuthor, _recCar);
+            Log.Information("ClippingPoint Server: ghost recording started by {Name} ({Car})", _recAuthor, _recCar);
         }
     }
 
@@ -291,7 +291,7 @@ public class GhostService : BackgroundService
             SendState(notify, StatePending, seconds, 0, 0);
             Send(notify, $"Ghost recorded ({seconds} s). Save it or discard it from the menu (or /ghostsave, /ghostdiscard).");
         }
-        Log.Information("ACS Drift Server: ghost recorded by {Name} ({Car}, {Seconds} s, {Raw} -> {Trimmed} samples), waiting for confirmation",
+        Log.Information("ClippingPoint Server: ghost recorded by {Name} ({Car}, {Seconds} s, {Raw} -> {Trimmed} samples), waiting for confirmation",
             _recAuthor, _recCar, seconds, raw.Length, samples.Length);
     }
 
@@ -342,7 +342,7 @@ public class GhostService : BackgroundService
             SendState(client, StateSaved, seconds, 0, saved.Id);
             if (p.Owner != null && p.Owner != client) SendState(p.Owner, StateIdle, 0, 0, 0);
             Broadcast($"Ghost saved: {saved.Author} · {saved.Car} · {seconds} s (id {saved.Id}).");
-            Log.Information("ACS Drift Server: ghost {Id} saved ({Car}, {Seconds} s)", saved.Id, saved.Car, seconds);
+            Log.Information("ClippingPoint Server: ghost {Id} saved ({Car}, {Seconds} s)", saved.Id, saved.Car, seconds);
         }
     }
 
@@ -365,7 +365,7 @@ public class GhostService : BackgroundService
         _pending = null;
         if (client != null) SendState(client, StateIdle, 0, 0, 0);
         if (p.Owner != null && p.Owner != client) SendState(p.Owner, StateIdle, 0, 0, 0);
-        Log.Information("ACS Drift Server: unsaved ghost recording by {Name} discarded", p.Meta.Author);
+        Log.Information("ClippingPoint Server: unsaved ghost recording by {Name} discarded", p.Meta.Author);
     }
 
     // ------------------------------------------------------------------ fantasma activo
@@ -403,7 +403,7 @@ public class GhostService : BackgroundService
 
             SendState(client, StateIdle, 0, 0, meta.Id);
             Broadcast($"Ghost loaded: {meta.Author} · {meta.Car} · {meta.DurationMs / 1000} s.");
-            Log.Information("ACS Drift Server: ghost {Id} loaded in slot {Slot}", meta.Id, slot.SessionId);
+            Log.Information("ClippingPoint Server: ghost {Id} loaded in slot {Slot}", meta.Id, slot.SessionId);
         }
     }
 
@@ -455,7 +455,7 @@ public class GhostService : BackgroundService
         foreach (var c in _announced)
         {
             try { c.SendPacket(new CarDisconnected { SessionId = slot }); }
-            catch (Exception ex) { Log.Debug(ex, "ACS Drift Server: could not remove ghost from {Name}", c.Name); }
+            catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not remove ghost from {Name}", c.Name); }
         }
         _announced.Clear();
     }
@@ -478,7 +478,7 @@ public class GhostService : BackgroundService
                 Visible = g.Visible == true ? CSPCarVisibility.Visible : CSPCarVisibility.Invisible
             });
         }
-        catch (Exception ex) { Log.Debug(ex, "ACS Drift Server: could not announce ghost to {Name}", client.Name); }
+        catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not announce ghost to {Name}", client.Name); }
     }
 
 #if MAPVOTE_TEST
@@ -563,7 +563,7 @@ public class GhostService : BackgroundService
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "ACS Drift Server: error in ghost loop");
+                Log.Error(ex, "ClippingPoint Server: error in ghost loop");
             }
 
             try { await Task.Delay(interval, stoppingToken); }
@@ -602,7 +602,7 @@ public class GhostService : BackgroundService
                 var owner = ownerLeft ? null : _pending.Owner;
                 DiscardPendingLocked(null);
                 if (owner != null) Send(owner, "The unsaved ghost recording was discarded (not confirmed in time).");
-                if (ownerLeft) Log.Information("ACS Drift Server: the author left before confirming the ghost recording");
+                if (ownerLeft) Log.Information("ClippingPoint Server: the author left before confirming the ghost recording");
             }
         }
 
@@ -689,7 +689,7 @@ public class GhostService : BackgroundService
                         g.Visible == true ? "visible" : "hidden", s.TimeMs);
                 client.SendPacketUdp(in packet);
             }
-            catch (Exception ex) { Log.Debug(ex, "ACS Drift Server: could not send ghost position to {Name}", client.Name); }
+            catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not send ghost position to {Name}", client.Name); }
         }
     }
 
@@ -698,7 +698,7 @@ public class GhostService : BackgroundService
         foreach (var client in _announced)
         {
             try { client.SendPacket(new CSPCarVisibilityUpdate { SessionId = g.Slot.SessionId, Visible = visible }); }
-            catch (Exception ex) { Log.Debug(ex, "ACS Drift Server: could not send ghost visibility to {Name}", client.Name); }
+            catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not send ghost visibility to {Name}", client.Name); }
         }
     }
 

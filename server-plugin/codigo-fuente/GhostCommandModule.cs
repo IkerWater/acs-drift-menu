@@ -26,7 +26,7 @@ public class GhostCommandModule : ACModuleBase
             var e = ex;
             var chain = new List<string>();
             while (e != null) { chain.Add($"{e.GetType().FullName}: {e.Message}"); e = e.InnerException; }
-            Log.Error("ACS Drift Server: failure in {What}: {Chain}\n{Trace}", what, string.Join(" -> ", chain), ex.StackTrace ?? "");
+            Log.Error("ClippingPoint Server: failure in {What}: {Chain}\n{Trace}", what, string.Join(" -> ", chain), ex.StackTrace ?? "");
             try { Client?.SendChatMessage($"[Ghost] Error: {ex.Message}"); } catch { /* nothing */ }
         }
     }

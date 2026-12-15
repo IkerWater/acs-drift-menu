@@ -23,7 +23,7 @@ local stored = ac.storage({
   showWheel = true,
   height = 1.0,   -- multiplicador de altura de la camara
   pitch = 75,     -- inclinacion en grados (90 = vertical)
-}, 'acsDriftMenu.spect.')
+}, 'clippingPoint.spect.')
 
 local function clamp(v, lo, hi)
   if type(v) ~= 'number' or v ~= v then return lo end
@@ -37,6 +37,7 @@ local data = {
   manualCompanion = nil, -- nil = automatico
   selected = nil,      -- seleccion en la lista de la pestana
   telemetry = {},      -- [carIndex] = { gas, brake, clutch, handbrake, steer, at }
+  contactAt = nil,     -- os.clock() del ultimo contacto entre los coches del plano
   subscribers = {},    -- [sessionID] = os.clock() de la ultima suscripcion
   settings = {
     showPedals = stored.showPedals ~= false,
@@ -130,6 +131,80 @@ local function updateEmitter(dt)
     handbrake = byte01(me.handbrake),
     steer = math.floor(clamp(me.steer, -32000, 32000) + 0.5),
   })
+end
+
+-- ------------------------------------------------------------------ contactos
+-- La fisica de los coches remotos no se simula en el equipo del espectador, asi que no ve
+-- sus choques: cada piloto avisa de los suyos (ACP_SpecContact) y el espectador hace
+-- parpadear la telemetria si el contacto es entre los dos coches del plano. Se envia el
+-- sessionID del otro coche: los indices de coche son distintos en cada cliente.
+local CONTACT_RANGE = 10     -- m: el coche tocado tiene que estar a esta distancia
+local CONTACT_COOLDOWN = 1   -- s entre avisos de la misma pareja (al enviar y al recibir)
+
+local function indexOfSession(id)
+  for i = 1, ac.getSim().carsCount - 1 do
+    local car = ac.getCar(i)
+    if car and car.isConnected and car.sessionID == id then return i end
+  end
+  return nil
+end
+
+local contactSeen = {} -- [clave de la pareja] = os.clock() del ultimo aviso mostrado
+local contactEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_SpecContact'),
+  other = ac.StructItem.uint8(),
+}, function(sender, message)
+  if sender == nil or sender.index == 0 or not data.active then return end
+  local a, b = sender.index, indexOfSession(message.other)
+  local t, c = data.target, data.companion
+  if not b or not c or not ((a == t and b == c) or (a == c and b == t)) then return end
+  -- Si los dos pilotos llevan el menu, el mismo contacto llega dos veces.
+  local key = math.min(a, b) * 256 + math.max(a, b)
+  local now = os.clock()
+  if contactSeen[key] and now - contactSeen[key] < CONTACT_COOLDOWN then return end
+  contactSeen[key] = now
+  data.contactAt = now
+end)
+
+-- Coche con el que acabamos de chocar. collidedWith solo dice "0 = pista, otro = coche", sin
+-- garantizar si es el indice o el indice + 1: se prueban los dos y se elige el mas cercano;
+-- si ninguno encaja, el coche mas cercano dentro del radio.
+local function contactPartner()
+  local me = ac.getCar(0)
+  if not me then return nil end
+  local hint = me.collidedWith or 0
+  if hint == 0 then return nil end
+  local count = ac.getSim().carsCount
+  local best, bestDist
+  local function consider(i)
+    if i < 1 or i >= count then return end
+    local car = ac.getCar(i)
+    if not car or not car.isConnected then return end
+    local d = car.position:distance(me.position)
+    if d <= CONTACT_RANGE and (not bestDist or d < bestDist) then best, bestDist = car, d end
+  end
+  consider(hint)
+  consider(hint - 1)
+  if not best then
+    for i = 1, count - 1 do consider(i) end
+  end
+  return best
+end
+
+local contactSent = {} -- [sessionID del otro coche] = os.clock()
+local function onOwnCollision()
+  local other = contactPartner()
+  if not other then return end
+  local now = os.clock()
+  local last = contactSent[other.sessionID]
+  if last and now - last < CONTACT_COOLDOWN then return end
+  contactSent[other.sessionID] = now
+  pcall(contactEvent, { other = other.sessionID })
+end
+
+-- Se llama una vez al empezar cada choque (no en cada frame que dura).
+if ac.onCarCollision then
+  pcall(ac.onCarCollision, 0, function() pcall(onOwnCollision) end)
 end
 
 local subTimer = 0
@@ -278,11 +353,12 @@ function M.start(index)
   end
   if not data.active then teleport.teleportToPits() end
   data.active, data.target = true, index
+  data.contactAt = nil
   cam.pos = nil
   subTimer = 0
   pcall(ac.focusCar, index)
   if not camera then
-    local ok, grabbed, err = pcall(ac.grabCamera, 'ACS Drift spectate')
+    local ok, grabbed, err = pcall(ac.grabCamera, 'ClippingPoint spectate')
     if ok and grabbed then
       camera = grabbed
     else

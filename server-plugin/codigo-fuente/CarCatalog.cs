@@ -85,7 +85,7 @@ public class CarCatalog
         }
         catch (Exception ex)
         {
-            Log.Debug(ex, "ACS Drift Server: could not read {Path}", path);
+            Log.Debug(ex, "ClippingPoint Server: could not read {Path}", path);
         }
 
         return null;

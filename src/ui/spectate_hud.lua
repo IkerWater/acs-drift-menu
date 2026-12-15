@@ -17,6 +17,12 @@ local WHEEL_H = 124
 local BAR_H = 92
 local EYE_W, EYE_H = 32, 24
 
+-- Contacto entre los dos coches del plano: el fondo parpadea en rojo FLASH_PULSES veces.
+local FLASH_TIME = 0.7
+local FLASH_PULSES = 2
+local FLASH_BG = rgbm(0.75, 0.06, 0.06, 0.92)
+local FLASH_BORDER = rgbm(1.00, 0.20, 0.20, 1)
+
 local NO_DATA = rgbm(0.35, 0.35, 0.40, 0.6)
 local TRACK = rgbm(1, 1, 1, 0.08)
 local WHEEL_RING = rgbm(0.92, 0.95, 0.925, 0.85)
@@ -132,6 +138,20 @@ local function drawWheel(t, origin)
   centeredText(string.format('%d°', math.floor(steer + 0.5)), c.x, c.y + r + 8, C.text)
 end
 
+-- 0..1: intensidad del parpadeo rojo (|sin| da un pulso por cada medio periodo).
+local function flashAmount()
+  local at = spectate.data.contactAt
+  if not at then return 0 end
+  local e = os.clock() - at
+  if e < 0 or e >= FLASH_TIME then return 0 end
+  return math.abs(math.sin(e / FLASH_TIME * FLASH_PULSES * math.pi))
+end
+
+local function mix(a, b, k)
+  return rgbm(a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k,
+      a.mult + (b.mult - a.mult) * k)
+end
+
 local function columnHeight(s)
   local h = HEADER_H
   if s.showPedals then h = h + PEDALS_H end
@@ -169,11 +189,12 @@ function M.draw()
   -- Abajo a la derecha, separado del borde.
   local position = vec2(math.max(0, sw - width - 24), math.max(0, sh - height - 120))
 
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
+  local flash = flashAmount()
+  ui.pushStyleColor(ui.StyleColor.WindowBg, flash > 0 and mix(C.bg, FLASH_BG, flash) or C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, flash > 0 and mix(C.accent, FLASH_BORDER, flash) or C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('acs_menu/spectate_hud', position, vec2(width, height), false, true, function()
+  ui.toolWindow('clippingpoint/spectate_hud', position, vec2(width, height), false, true, function()
     for n, index in ipairs(columns) do
       drawColumn(index, PAD.x + (n - 1) * (COL_W + GAP), s)
     end

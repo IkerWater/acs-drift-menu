@@ -45,7 +45,7 @@ return function()
   else
     ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
     ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    ui.childWindow('acs_admin_presets', vec2(-0.1, 190), false, function()
+    ui.childWindow('cp_admin_presets', vec2(-0.1, 190), false, function()
       for _, preset in ipairs(data.presets) do
         local label = preset.name
         if preset.current then

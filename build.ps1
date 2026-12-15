@@ -9,7 +9,7 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 function Read-Lf([string]$p) { return ([System.IO.File]::ReadAllText($p) -replace "`r`n", "`n").TrimEnd("`n") }
 
 $parts = New-Object System.Collections.Generic.List[string]
-$parts.Add('-- ACS Drift by Water - script ONLINE para CSP')
+$parts.Add('-- ClippingPoint by Water - script ONLINE para CSP')
 $parts.Add("-- GENERADO EL ($(Get-Date -Format 'yyyy-MM-dd HH:mm')).")
 $parts.Add('-- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.')
 $parts.Add('')

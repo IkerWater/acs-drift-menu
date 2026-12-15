@@ -51,7 +51,7 @@ local function sendAction(action, id)
   end)
   if not ok then
     core.notify(I18N.get('track.action_error', tostring(err)))
-    ac.log('[ACS Menu] Track vote action failed: ' .. tostring(err))
+    ac.log('[ClippingPoint] Track vote action failed: ' .. tostring(err))
     return false
   end
   mapvote.pollTimer = 0.4

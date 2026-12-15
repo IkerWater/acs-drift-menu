@@ -72,7 +72,7 @@ public static class GhostFile
             }
             catch (Exception ex)
             {
-                Log.Debug(ex, "ACS Drift Server: could not read ghost metadata {Path}", file);
+                Log.Debug(ex, "ClippingPoint Server: could not read ghost metadata {Path}", file);
             }
         }
 
@@ -158,7 +158,7 @@ public static class GhostFile
         using var r = new BinaryReader(fs);
 
         if (!r.ReadBytes(Magic.Length).SequenceEqual(Magic))
-            throw new InvalidDataException($"{path}: no es una pasada de ACS Drift");
+            throw new InvalidDataException($"{path}: no es una pasada de ClippingPoint");
         var version = r.ReadByte();
         if (version != Version)
             throw new InvalidDataException($"{path}: versión de formato {version} no soportada");

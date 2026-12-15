@@ -37,7 +37,7 @@ local ghost = {
   pendingClosedAt = -10,
   pollTimer = 0, statusTimer = 0,
   selected = nil, confirmDelete = nil,
-  recButton = ac.ControlButton('__ACS_DRIFT_GHOST_REC'),
+  recButton = ac.ControlButton('__CLIPPINGPOINT_GHOST_REC'),
 }
 M.data = ghost
 
@@ -109,7 +109,7 @@ local function send(action, id)
   end)
   if not ok then
     core.notify(I18N.get('ghost.action_error', tostring(err)))
-    ac.log('[ACS Menu] Ghost action failed: ' .. tostring(err))
+    ac.log('[ClippingPoint] Ghost action failed: ' .. tostring(err))
     return false
   end
   ghost.statusTimer = 0.5 -- confirmar el estado enseguida

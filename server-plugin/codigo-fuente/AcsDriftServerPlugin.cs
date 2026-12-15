@@ -11,7 +11,7 @@ using Serilog;
 namespace AcsDriftServerPlugin;
 
 /// <summary>
-/// Servicios de servidor para el menú ACS Drift: API de coches y presets, estado de administrador,
+/// Servicios de servidor para el menú ClippingPoint: API de coches y presets, estado de administrador,
 /// votación pública de circuito y acciones administrativas. Los cambios se aplican reiniciando
 /// AssettoServer dentro del mismo proceso.
 /// </summary>
@@ -69,7 +69,7 @@ public class AcsDriftServerPlugin : BackgroundService
             if (File.Exists(luaPath))
                 scriptProvider.AddScript(File.ReadAllText(luaPath), "mapvote.lua");
             else
-                Log.Warning("ACS Drift Server: {Path} not found; only chat commands will be available", luaPath);
+                Log.Warning("ClippingPoint Server: {Path} not found; only chat commands will be available", luaPath);
 
             clientMessageTypeManager.RegisterOnlineEvent<MapVoteActionPacket>(OnAction);
             clientMessageTypeManager.RegisterOnlineEvent<AdminStatusRequestPacket>(OnAdminStatusRequest);
@@ -81,12 +81,12 @@ public class AcsDriftServerPlugin : BackgroundService
             if (!votingPreset)
             {
                 try { cspFeatureManager.Add(new CSPFeature { Name = "FREQUENT_TRACK_CHANGES" }); }
-                catch (ArgumentException) { Log.Debug("ACS Drift Server: FREQUENT_TRACK_CHANGES already declared by another plugin"); }
+                catch (ArgumentException) { Log.Debug("ClippingPoint Server: FREQUENT_TRACK_CHANGES already declared by another plugin"); }
             }
         }
         else
         {
-            Log.Warning("ACS Drift Server: EnableClientMessages is disabled in extra_cfg.yml: " +
+            Log.Warning("ClippingPoint Server: EnableClientMessages is disabled in extra_cfg.yml: " +
                         "the menu and automatic reconnect will be unavailable; only chat commands will work");
         }
     }
@@ -182,7 +182,7 @@ public class AcsDriftServerPlugin : BackgroundService
             _nextAllowedStart = now.AddSeconds(_config.CooldownSeconds);
 
             Broadcast($"{_vote.ProposerName} proposes: {entry.Name}. {_vote.Needed} of {connected} votes in favor are required. " +
-                      $"Vote in the ACS Drift menu or use /mapyes and /mapno ({_config.VoteDurationSeconds} s).");
+                      $"Vote in the ClippingPoint menu or use /mapyes and /mapno ({_config.VoteDurationSeconds} s).");
 
             if (_config.ProposerVotesYes)
                 RegisterVote(client, true);
@@ -222,7 +222,7 @@ public class AcsDriftServerPlugin : BackgroundService
         _pendingEntry = entry;
         _pendingAt = DateTime.UtcNow.AddSeconds(_config.ChangeDelaySeconds);
         Broadcast($"{why}: {entry.Name}. Track changes in {_config.ChangeDelaySeconds + _config.TransitionSeconds} s.");
-        Log.Information("ACS Drift Server: approved {Name} ({Track}/{Layout})", entry.Name, entry.Track, entry.Layout);
+        Log.Information("ClippingPoint Server: approved {Name} ({Track}/{Layout})", entry.Name, entry.Track, entry.Layout);
     }
 
     internal void AdminSet(ACTcpClient client, int id)
@@ -267,7 +267,7 @@ public class AcsDriftServerPlugin : BackgroundService
             _pendingAt = DateTime.UtcNow.AddSeconds(_config.ChangeDelaySeconds);
             var totalSeconds = _config.ChangeDelaySeconds + _config.TransitionSeconds + PresetKickDisplaySeconds;
             Broadcast($"An administrator is switching to preset {preset.Name}. The server will restart in {totalSeconds} s.");
-            Log.Information("ACS Drift Server: preset change to {Name} scheduled", preset.Name);
+            Log.Information("ClippingPoint Server: preset change to {Name} scheduled", preset.Name);
         }
     }
 
@@ -411,7 +411,7 @@ public class AcsDriftServerPlugin : BackgroundService
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
-                Log.Error(ex, "ACS Drift Server: error in control loop");
+                Log.Error(ex, "ClippingPoint Server: error in control loop");
                 lock (_lock) _restarting = false;
             }
 
@@ -464,7 +464,7 @@ public class AcsDriftServerPlugin : BackgroundService
                 File.Copy(runningEntry, startupEntry + ".tmp", true);
                 File.Move(startupEntry + ".tmp", startupEntry, true);
             }
-            Log.Information("ACS Drift Server: copied {From} to cfg/ (the preset is not modified)", _serverConfig.BaseFolder);
+            Log.Information("ClippingPoint Server: copied {From} to cfg/ (the preset is not modified)", _serverConfig.BaseFolder);
         }
 
         var targets = new List<string> { startupCfg };
@@ -478,7 +478,7 @@ public class AcsDriftServerPlugin : BackgroundService
         foreach (var path in targets.Select(Path.GetFullPath).Distinct().Where(File.Exists))
         {
             WriteTrack(path, newTrack, entry.Layout);
-            Log.Information("ACS Drift Server: {Path} -> {Track} / '{Layout}'", path, newTrack, entry.Layout);
+            Log.Information("ClippingPoint Server: {Path} -> {Track} / '{Layout}'", path, newTrack, entry.Layout);
         }
 
         await NotifyAndRestartAsync(entry.Name, fromPreset ? null : _serverConfig.Preset, token);
@@ -504,7 +504,7 @@ public class AcsDriftServerPlugin : BackgroundService
                 client.SendPacket(new CSPKickBanMessageOverride { Message = PresetKickReasonText });
                 client.SendPacket(new KickCar { SessionId = client.SessionId, Reason = KickReason.Kicked });
             }
-            catch (Exception ex) { Log.Debug(ex, "ACS Drift Server: could not notify {Name}", client.Name); }
+            catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not notify {Name}", client.Name); }
         }
 
         await Task.Delay(TimeSpan.FromSeconds(PresetKickDisplaySeconds), token);
@@ -512,7 +512,7 @@ public class AcsDriftServerPlugin : BackgroundService
         {
             // ACTcpClient.DisconnectAsync no es público en pre45: KickAsync es la vía pública que cierra la conexión
             try { await _entryCarManager.KickAsync(client, KickReason.Kicked, "preset change", PresetKickReasonText); }
-            catch (Exception ex) { Log.Debug(ex, "ACS Drift Server: could not disconnect {Name}", client.Name); }
+            catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not disconnect {Name}", client.Name); }
         }
 
         await RestartAsync(preset.Name, preset.Folder, 0, token);
@@ -538,7 +538,7 @@ public class AcsDriftServerPlugin : BackgroundService
     private async Task RestartAsync(string name, string? preset, int delaySeconds, CancellationToken token)
     {
         await Task.Delay(delaySeconds * 1000, token);
-        Log.Information("ACS Drift Server: restarting server with {Name}", name);
+        Log.Information("ClippingPoint Server: restarting server with {Name}", name);
         Program.RestartServer(
             preset,
             portOverrides: new PortOverrides

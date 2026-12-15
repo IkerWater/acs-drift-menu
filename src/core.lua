@@ -32,13 +32,13 @@ end
 
 local storedSettings = ac.storage({
   language = 'en',
-  accentIndex = 1,
+  accentIndex = 5, -- rojo (T.DEFAULT_ACCENT)
   bgAlpha = 0.15,
   closeOnGas = false,
   posX = 0.5,
   posY = 0.5,
   toggleKeyName = 'M',
-}, 'acsDriftMenu.')
+}, 'clippingPoint.')
 
 local function normalizedPosition(value)
   if type(value) ~= 'number' or value ~= value
@@ -60,7 +60,7 @@ local language = storedSettings.language
 if language ~= 'en' and language ~= 'es' then language = 'en' end
 
 local accentIndex = storedSettings.accentIndex
-if type(accentIndex) ~= 'number' or accentIndex ~= accentIndex then accentIndex = 1 end
+if type(accentIndex) ~= 'number' or accentIndex ~= accentIndex then accentIndex = 5 end
 accentIndex = math.max(1, math.min(5, math.floor(accentIndex)))
 
 local closeOnGas = storedSettings.closeOnGas
@@ -118,7 +118,7 @@ end
 
 function M.notify(text)
   M.state.message, M.state.messageTime = text, os.clock()
-  ac.log('[ACS Menu] ' .. text)
+  ac.log('[ClippingPoint] ' .. text)
 end
 
 -- Ejecuta fn protegida; si falla, avisa en el menu y devuelve false.

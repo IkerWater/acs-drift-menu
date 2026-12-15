@@ -19,7 +19,7 @@ def module_name(path: pathlib.Path) -> str:
 def main():
     files = sorted(SRC.rglob('*.lua'), key=lambda p: module_name(p))
     parts = [
-        '-- ACS Drift by Water - script ONLINE para CSP',
+        '-- ClippingPoint by Water - script ONLINE para CSP',
         f'-- GENERADO EL ({datetime.datetime.now():%Y-%m-%d %H:%M}).',
         '-- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.',
         '',

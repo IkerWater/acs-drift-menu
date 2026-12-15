@@ -1,6 +1,6 @@
 # AcsDriftServerPlugin para AssettoServer 0.0.55-pre45
 
-Plugin de servidor para ACS Drift (antes MapVotePlugin). Da al menú CSP de ACS Drift los coches con plazas
+Plugin de servidor para ClippingPoint (antes MapVotePlugin). Da al menú CSP de ClippingPoint los coches con plazas
 libres, el estado de administrador, los presets disponibles y el fantasma (grabar y reproducir pasadas, solo
 administradores). Permite votar circuitos o que un administrador
 cambie directamente el preset activo; AssettoServer se reinicia por dentro. La reconexión automática solo se
@@ -29,7 +29,7 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
 - Chat: `/maplist [página]`, `/mapstart <n>`, `/mapyes`, `/mapno`, `/mapstatus`
 - Admin (`/admin <contraseña>`): el tab Admin permite elegir un preset y programar el reinicio; también
   están `/mapset <n>`, `/mapcancel` y `/mapreload`.
-- Fantasma (solo admin): pestaña Fantasma del menú ACS Drift v1.1, o por chat `/ghostrec`, `/ghoststop`,
+- Fantasma (solo admin): pestaña Fantasma del menú ClippingPoint v1.1, o por chat `/ghostrec`, `/ghoststop`,
   `/ghostsave`, `/ghostdiscard`, `/ghostcancel`, `/ghostlist`, `/ghostplay <id>`, `/ghostclear` y
   `/ghostdelete <id>`. Las pasadas se guardan en `cfg/ghosts/<circuito>/<layout>/`.
 - Los presets se leen de `presets/<carpeta>/server_cfg.ini` al arrancar el servidor (un preset creado después
@@ -78,7 +78,7 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   `steamapps/common/assettocorsa/apps/lua/DriftZonesEditor/tracks`; el menú no configura
   esa carpeta ni puede seleccionarla en el diálogo del navegador. El jugador debe cargar
   los layouts desde DriftZonesEditor. Se sirven como archivos, no se ejecutan en el menú
-  ACS Drift. DriftZonesEditor sí ejecuta el Lua al cargarlo, así que publica únicamente
+  ClippingPoint. DriftZonesEditor sí ejecuta el Lua al cargarlo, así que publica únicamente
   archivos de confianza.
 - Si el circuito no tiene ubicación en data_track_params.ini, activa "No pedir ubicación" en AC Panel.
 - `codigo-fuente/` es solo de referencia; el servidor usa `plugins/AcsDriftServerPlugin/`.
@@ -98,7 +98,7 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
 
 ### Cosas que no hay que quitar
 - `MapVoteCommandModule.Run(...)`: envuelve cada comando y escribe en el log el error completo
-  (`ACS Drift Server: fallo en ...`). Sin él, AssettoServer solo dice "An exception occurred".
+  (`ClippingPoint Server: fallo en ...`). Sin él, AssettoServer solo dice "An exception occurred".
 - `private readonly object _lock`: no lo cambies por `Lock`.
 - En `ApplyChangeAsync`: si en pista hay un preset, se copian a cfg/ **su `server_cfg.ini` y su
   `entry_list.ini`**. Cada preset puede tener sus propios coches; sin copiar el entry_list, al cambiar de

@@ -5,8 +5,8 @@ M.C = {
   bg        = rgbm(0.045, 0.045, 0.070, 0.96),
   surface   = rgbm(0.100, 0.100, 0.150, 1.00),
   surfaceHi = rgbm(0.150, 0.140, 0.220, 1.00),
-  accent    = rgbm(0.120, 0.500, 0.280, 0.80),
-  accentHi  = rgbm(0.250, 0.950, 0.480, 1.00),
+  accent    = rgbm(0.600, 0.100, 0.100, 0.80),
+  accentHi  = rgbm(1.000, 0.200, 0.200, 1.00),
   text      = rgbm(0.920, 0.950, 0.925, 1.00),
   dim       = rgbm(0.620, 0.680, 0.635, 1.00),
 }
@@ -15,7 +15,7 @@ local C = M.C
 -- RGB base del fondo (sin alpha) para poder recalcular al cambiar transparencia.
 local BG_R, BG_G, BG_B = 0.045, 0.045, 0.070
 
--- Presets de color de acento. Mismo estilo que el verde original: tono oscuro
+-- Presets de color de acento (por defecto el rojo, T.DEFAULT_ACCENT). Tono oscuro
 -- para botones/bordes (c) y version viva para hover y detalles (hi).
 M.ACCENTS = {
   { name = 'color.green',  c = rgbm(0.120, 0.500, 0.280, 0.80), hi = rgbm(0.250, 0.950, 0.480, 1.00) },
@@ -25,8 +25,11 @@ M.ACCENTS = {
   { name = 'color.red',    c = rgbm(0.600, 0.100, 0.100, 0.80), hi = rgbm(1.000, 0.200, 0.200, 1.00) },
 }
 
+-- Indice del acento por defecto (rojo). Debe coincidir con accentIndex en core.lua.
+M.DEFAULT_ACCENT = 5
+
 function M.applyAccent(index)
-  local a = M.ACCENTS[index] or M.ACCENTS[1]
+  local a = M.ACCENTS[index] or M.ACCENTS[M.DEFAULT_ACCENT]
   C.accent, C.accentHi = a.c, a.hi
 end
 

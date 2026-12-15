@@ -27,7 +27,7 @@ public class MapVoteCommandModule : ACModuleBase
             while (e != null) { chain.Add($"{e.GetType().FullName}: {e.Message}"); e = e.InnerException; }
             string trace;
             try { trace = ex.StackTrace ?? ""; } catch (Exception t) { trace = "(sin traza: " + t.Message + ")"; }
-            Log.Error("ACS Drift Server: failure in {What}: {Chain}\n{Trace}", what, string.Join(" -> ", chain), trace);
+            Log.Error("ClippingPoint Server: failure in {What}: {Chain}\n{Trace}", what, string.Join(" -> ", chain), trace);
             try { Client?.SendChatMessage($"[Map] Error: {ex.Message}"); } catch { /* nothing */ }
         }
     }
