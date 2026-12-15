@@ -33,8 +33,8 @@ servidor muestran un aviso de conexión.
   freno, embrague y freno de mano, y un esquema del volante con su giro. El freno, el
   embrague y el freno de mano solo se ven en pilotos que tienen el menú cargado; el resto
   llega por la red de AC. Si los dos coches del plano se tocan, el fondo de la telemetría
-  parpadea dos veces en rojo (lo avisa el menú del propio piloto, así que basta con que uno
-  de los dos lo tenga cargado). El fantasma cargado también aparece en la lista, para
+  parpadea dos veces en rojo. El espectador lo detecta él mismo cuando las carrocerías se
+  solapan (sirve también con el fantasma), y además lo avisa el menú del piloto que choca. El fantasma cargado también aparece en la lista, para
   estudiar su pasada, con la misma telemetría que un piloto. El freno, el embrague y el freno
   de mano solo están en las pasadas grabadas con el menú y el plugin del servidor
   actualizados; en las antiguas salen sin datos. Entre pasadas la cámara espera en su sitio

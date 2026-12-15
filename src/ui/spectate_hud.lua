@@ -182,7 +182,8 @@ function M.draw()
   local data = spectate.data
   local s = data.settings
   if not data.active or not data.target then return end
-  if not s.showPedals and not s.showWheel then return end
+  -- Sin pedales ni volante se sigue mostrando la cabecera de cada coche (nombre, datos y el
+  -- boton del ojo para cambiar el foco).
 
   local columns = { data.target }
   if data.companion then columns[2] = data.companion end

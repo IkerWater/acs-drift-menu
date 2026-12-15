@@ -142,12 +142,17 @@ local function updateEmitter(dt)
 end
 
 -- ------------------------------------------------------------------ contactos
--- La fisica de los coches remotos no se simula en el equipo del espectador, asi que no ve
--- sus choques: cada piloto avisa de los suyos (ACP_SpecContact) y el espectador hace
--- parpadear la telemetria si el contacto es entre los dos coches del plano. Se envia el
--- sessionID del otro coche: los indices de coche son distintos en cada cliente.
+-- El espectador hace parpadear la telemetria si los dos coches del plano se tocan. Hay dos
+-- fuentes, y vale cualquiera de las dos:
+-- 1. Geometria (en el propio espectador): las cajas de los dos coches se solapan. No depende
+--    de la red ni del menu de nadie, asi que sirve tambien con el fantasma.
+-- 2. Aviso del piloto (ACP_SpecContact): la fisica de los coches remotos no se simula en el
+--    equipo del espectador, pero cada piloto si ve sus choques y avisa con el sessionID del
+--    otro coche (los indices de coche son distintos en cada cliente).
 local CONTACT_RANGE = 10     -- m: el coche tocado tiene que estar a esta distancia
 local CONTACT_COOLDOWN = 1   -- s entre avisos de la misma pareja (al enviar y al recibir)
+local CONTACT_SHRINK = 0.05  -- m que se quitan a cada semieje: hace falta solaparse ~10 cm
+local CONTACT_MAX_DY = 1.5   -- m de diferencia de altura entre los centros
 
 local function indexOfSession(id)
   for i = 1, ac.getSim().carsCount - 1 do
@@ -158,21 +163,76 @@ local function indexOfSession(id)
 end
 
 local contactSeen = {} -- [clave de la pareja] = os.clock() del ultimo aviso mostrado
-local contactEvent = ac.OnlineEvent({
-  ac.StructItem.key('ACP_SpecContact'),
-  other = ac.StructItem.uint8(),
-}, function(sender, message)
-  if sender == nil or sender.index == 0 or not data.active then return end
-  local a, b = sender.index, indexOfSession(message.other)
+
+-- Lanza el parpadeo si a y b son los dos coches del plano. Un mismo contacto puede llegar
+-- por las dos fuentes (y del menu de los dos pilotos): se ignora lo repetido en 1 s.
+local function flashContact(a, b, source)
   local t, c = data.target, data.companion
-  if not b or not c or not ((a == t and b == c) or (a == c and b == t)) then return end
-  -- Si los dos pilotos llevan el menu, el mismo contacto llega dos veces.
+  if not a or not b or not c or not ((a == t and b == c) or (a == c and b == t)) then return end
   local key = math.min(a, b) * 256 + math.max(a, b)
   local now = os.clock()
   if contactSeen[key] and now - contactSeen[key] < CONTACT_COOLDOWN then return end
   contactSeen[key] = now
   data.contactAt = now
+  ac.log(string.format('[ClippingPoint] contact %d-%d (%s)', a, b, source))
+end
+
+local contactEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_SpecContact'),
+  other = ac.StructItem.uint8(),
+}, function(sender, message)
+  if sender == nil or sender.index == 0 or not data.active then return end
+  local b = indexOfSession(message.other)
+  ac.log(string.format('[ClippingPoint] ACP_SpecContact from car %d, other session %d -> car %s',
+      sender.index, message.other, tostring(b)))
+  flashContact(sender.index, b, 'driver')
 end)
+
+-- Huella del coche en planta: centro y semiejes de su caja, en coordenadas del mundo.
+local function footprint(car)
+  local size, center = car.aabbSize, car.aabbCenter
+  if not size or not center or size.x <= 0 or size.z <= 0 then return nil end
+  local look, side = car.look, car.side
+  local ll = math.sqrt(look.x * look.x + look.z * look.z)
+  local sl = math.sqrt(side.x * side.x + side.z * side.z)
+  if ll < 1e-3 or sl < 1e-3 then return nil end
+  local pos = car.position + side * center.x + car.up * center.y + look * center.z
+  return {
+    x = pos.x, y = pos.y, z = pos.z,
+    lx = look.x / ll, lz = look.z / ll, hl = math.max(0, size.z / 2 - CONTACT_SHRINK),
+    sx = side.x / sl, sz = side.z / sl, hs = math.max(0, size.x / 2 - CONTACT_SHRINK),
+  }
+end
+
+-- Radio de la huella proyectada sobre un eje (ax, az).
+local function radius(f, ax, az)
+  return f.hl * math.abs(f.lx * ax + f.lz * az) + f.hs * math.abs(f.sx * ax + f.sz * az)
+end
+
+-- Separacion de ejes en 2D (dos rectangulos orientados) mas un limite de altura.
+local function footprintsOverlap(a, b)
+  if math.abs(a.y - b.y) > CONTACT_MAX_DY then return false end
+  local dx, dz = b.x - a.x, b.z - a.z
+  for _, axis in ipairs({ { a.lx, a.lz }, { a.sx, a.sz }, { b.lx, b.lz }, { b.sx, b.sz } }) do
+    local ax, az = axis[1], axis[2]
+    if math.abs(dx * ax + dz * az) > radius(a, ax, az) + radius(b, ax, az) then return false end
+  end
+  return true
+end
+
+local wasOverlapping = false
+-- Llamado cada frame mientras se especta, despues de actualizar el acompanante.
+local function checkGeometricContact(hidden)
+  local a, b = data.target, data.companion
+  local overlapping = false
+  if a and b and not hidden(a) and not hidden(b) then
+    local fa, fb = footprint(ac.getCar(a)), footprint(ac.getCar(b))
+    overlapping = fa ~= nil and fb ~= nil and footprintsOverlap(fa, fb)
+  end
+  -- Solo al empezar a solaparse: un roce largo no debe parpadear sin parar.
+  if overlapping and not wasOverlapping then flashContact(a, b, 'geometry') end
+  wasOverlapping = overlapping
+end
 
 -- Coche con el que acabamos de chocar. collidedWith solo dice "0 = pista, otro = coche", sin
 -- garantizar si es el indice o el indice + 1: se prueban los dos y se elige el mas cercano;
@@ -201,7 +261,10 @@ end
 
 local contactSent = {} -- [sessionID del otro coche] = os.clock()
 local function onOwnCollision()
+  local me = ac.getCar(0)
   local other = contactPartner()
+  ac.log(string.format('[ClippingPoint] own collision: collidedWith=%s, partner=%s',
+      tostring(me and me.collidedWith), tostring(other and other.index)))
   if not other then return end
   local now = os.clock()
   local last = contactSent[other.sessionID]
@@ -212,7 +275,10 @@ end
 
 -- Se llama una vez al empezar cada choque (no en cada frame que dura).
 if ac.onCarCollision then
-  pcall(ac.onCarCollision, 0, function() pcall(onOwnCollision) end)
+  local ok, err = pcall(ac.onCarCollision, 0, function() pcall(onOwnCollision) end)
+  if not ok then ac.log('[ClippingPoint] ac.onCarCollision failed: ' .. tostring(err)) end
+else
+  ac.log('[ClippingPoint] ac.onCarCollision not available')
 end
 
 -- ------------------------------------------------------------------ fantasma
@@ -506,6 +572,7 @@ function M.update(dt)
   end
   updateSubscription(dt)
   updateCamera(dt)
+  checkGeometricContact(M.isHiddenGhost)
 end
 
 return M
