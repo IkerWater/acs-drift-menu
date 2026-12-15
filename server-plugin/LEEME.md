@@ -67,6 +67,10 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
 - `ACP_GhostState` (servidor → quien pregunta): `state` 0 libre, 1 grabando, 2 guardada, 3 error, 4 pendiente de
   confirmar; `seconds`, `code` (error: 1 no admin, 2 sin coche, 3 ya se graba, 4 demasiado corta, 5 sin plaza
   libre del modelo, 6 no existe, 7 no se graba nada, 8 sin pendiente) e `id`.
+- `ACP_GhostPedals` (cliente → servidor, mientras graba): `brake`, `clutch`, `handbrake` (0-255) y `steer`
+  (grados + 32768, uint16). Solo se aceptan del coche que se está grabando.
+- `ACP_GhostTelem` (servidor → todos, ~15 Hz mientras el fantasma está en pista y solo si la pasada tiene
+  pedales): `slot` (SessionId del fantasma), `gas`, `brake`, `clutch`, `handbrake` (0-255) y `steer`.
 
 ## Notas
 - Compilado contra AssettoServer v0.0.55-pre45. Si actualizas AssettoServer, hay que recompilarlo.
@@ -117,6 +121,26 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   el reinicio no llega a hacerse.
 
 ## Cambios
+
+### 2026-12-15: pedales del fantasma para la vista de espectador
+- Los paquetes de posición de AC no llevan freno, embrague ni freno de mano. Mientras se graba, el menú del
+  piloto los manda con `ACP_GhostPedals` (junto con el volante en grados, más fino que el byte de la red) y
+  `GhostRecorder` los copia en cada muestra.
+- Formato de pasada v2: 65 bytes por muestra (los 60 de la v1 + `Brake`, `Clutch`, `Handbrake`, `Steer`).
+  Las pasadas v1 se siguen leyendo, con esos campos a 0. `GhostMeta.HasPedals` (en el `.json`) dice si llegaron
+  pedales durante la grabación; en las pasadas antiguas falta y vale false.
+- Al reproducir una pasada con pedales, el servidor manda `ACP_GhostTelem` a todos los clientes anunciados
+  (~15 Hz, valores interpolados como el resto de la muestra). Sin pedales no se manda nada y el menú los
+  muestra sin datos.
+- `steer` viaja en los dos eventos como `ushort` (grados + 32768) para no depender de un tipo con signo que
+  no se ha probado todavía entre servidor y cliente. En disco (`GhostSample.Steer`) sigue siendo `short`.
+- **El cambio de formato no tiene vuelta atrás:** el DLL anterior no carga pasadas v2 ("versión de formato 2
+  no soportada"). No vuelvas al DLL viejo sin borrar o volver a grabar esas pasadas.
+- **Cómo comprobarlo tras compilar:** graba una pasada con el menú actualizado. La línea "ghost recorded" del
+  log tiene que decir `pedals=True`; si dice `pedals=False`, el evento `ACP_GhostPedals` no está llegando
+  (no coincide con el del menú).
+- **Sin compilar ni probar todavía.** Pendiente de validar: que el orden de campos de los dos eventos coincide
+  con el del menú (se han declarado en el mismo orden que en el Lua).
 
 ### 2026-11-09: fantasma, confirmar antes de guardar y salida parada de 1 s
 - El timestamp de las posiciones del fantasma usa `SessionManager.ServerTimeMilliseconds` (antes

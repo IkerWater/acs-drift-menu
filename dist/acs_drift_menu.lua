@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-15 12:47).
+-- GENERADO EL (2026-12-15 13:02).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -908,7 +908,8 @@ __modules['features/spectate'] = function()
 -- Espectador: seguir a otro jugador con una camara cenital tipo dron y ver su telemetria.
 -- La red de AC ya trae gas y volante de cada coche (ac.getCar), pero no freno, embrague ni
 -- freno de mano. Esos los emite el propio menu de cada piloto (ACP_SpecTelem), y solo
--- mientras algun espectador se lo pide (ACP_SpecSub cada pocos segundos).
+-- mientras algun espectador se lo pide (ACP_SpecSub cada pocos segundos). El fantasma no
+-- lleva menu: sus pedales los guarda el servidor al grabarlo y los reenvia (ACP_GhostTelem).
 local core = import('core')
 local I18N = import('i18n')
 local teleport = import('features/teleport')
@@ -945,6 +946,7 @@ local data = {
   selected = nil,      -- seleccion en la lista de la pestana
   telemetry = {},      -- [carIndex] = { gas, brake, clutch, handbrake, steer, at }
   contactAt = nil,     -- os.clock() del ultimo contacto entre los coches del plano
+  ghostPedalsSeen = {}, -- [sessionID del fantasma] = true si ha llegado ACP_GhostTelem
   subscribers = {},    -- [sessionID] = os.clock() de la ultima suscripcion
   settings = {
     showPedals = stored.showPedals ~= false,
@@ -1022,22 +1024,28 @@ local function hasSubscribers()
   return false
 end
 
-local telemTimer = 0
-local function updateEmitter(dt)
-  telemTimer = telemTimer - dt
-  if telemTimer > 0 or not hasSubscribers() then return end
-  telemTimer = TELEM_INTERVAL
+-- Pedales y volante del propio coche, ya en el formato de los paquetes (bytes y grados).
+local function ownPedals()
   local me = ac.getCar(0)
-  if not me then return end
+  if not me then return nil end
   local clutch = me.clutch
   if INVERT_CLUTCH then clutch = 1 - clutch end
-  pcall(telemEvent, {
+  return {
     gas = byte01(me.gas),
     brake = byte01(me.brake),
     clutch = byte01(clutch),
     handbrake = byte01(me.handbrake),
     steer = math.floor(clamp(me.steer, -32000, 32000) + 0.5),
-  })
+  }
+end
+
+local telemTimer = 0
+local function updateEmitter(dt)
+  telemTimer = telemTimer - dt
+  if telemTimer > 0 or not hasSubscribers() then return end
+  telemTimer = TELEM_INTERVAL
+  local p = ownPedals()
+  if p then pcall(telemEvent, p) end
 end
 
 -- ------------------------------------------------------------------ contactos
@@ -1114,6 +1122,63 @@ if ac.onCarCollision then
   pcall(ac.onCarCollision, 0, function() pcall(onOwnCollision) end)
 end
 
+-- ------------------------------------------------------------------ fantasma
+-- Los paquetes de posicion de AC no llevan freno, embrague ni freno de mano. Mientras el
+-- servidor nos graba un fantasma, el menu le manda los pedales (ACP_GhostPedals) y el
+-- servidor los guarda en la pasada. Al reproducirla, los reenvia a todos (ACP_GhostTelem).
+-- Las pasadas antiguas, o grabadas sin el menu, no los tienen: el servidor no manda nada.
+-- El volante va como uint16 desplazado (grados + 32768), igual que en el servidor.
+local STEER_OFFSET = 32768
+local ghostPedalsEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_GhostPedals'),
+  brake = ac.StructItem.uint8(),
+  clutch = ac.StructItem.uint8(),
+  handbrake = ac.StructItem.uint8(),
+  steer = ac.StructItem.uint16(),
+})
+
+ac.OnlineEvent({
+  ac.StructItem.key('ACP_GhostTelem'),
+  slot = ac.StructItem.uint8(),
+  gas = ac.StructItem.uint8(),
+  brake = ac.StructItem.uint8(),
+  clutch = ac.StructItem.uint8(),
+  handbrake = ac.StructItem.uint8(),
+  steer = ac.StructItem.uint16(),
+}, function(sender, message)
+  if sender ~= nil then return end -- solo mensajes del propio servidor
+  local index = indexOfSession(message.slot)
+  if not index then return end
+  data.ghostPedalsSeen[message.slot] = true
+  data.telemetry[index] = {
+    gas = message.gas / 255,
+    brake = message.brake / 255,
+    clutch = message.clutch / 255,
+    handbrake = message.handbrake / 255,
+    steer = message.steer - STEER_OFFSET,
+    at = os.clock(),
+  }
+end)
+
+-- True si del fantasma en ese indice ha llegado alguna vez telemetria con pedales.
+function M.ghostHasPedals(index)
+  local car = index and ac.getCar(index)
+  return car ~= nil and data.ghostPedalsSeen[car.sessionID] == true
+end
+
+local ghostPedalsTimer = 0
+local function updateGhostPedals(dt)
+  ghostPedalsTimer = ghostPedalsTimer - dt
+  if ghostPedalsTimer > 0 or not ghost.data.recording then return end
+  ghostPedalsTimer = TELEM_INTERVAL
+  local p = ownPedals()
+  if p then
+    pcall(ghostPedalsEvent, {
+      brake = p.brake, clutch = p.clutch, handbrake = p.handbrake, steer = p.steer + STEER_OFFSET,
+    })
+  end
+end
+
 local subTimer = 0
 local function updateSubscription(dt)
   subTimer = subTimer - dt
@@ -1133,9 +1198,31 @@ local function ghostSessionID()
   return status and status.ghost and status.ghost.slot or nil
 end
 
+-- El fantasma ocupa una plaza normal y llega como un jugador remoto mas: se puede espectar
+-- para entrenar. Su nombre lo pone el servidor ("Ghost - autor"); el estado del fantasma
+-- solo se pide cada 10 s, asi que el nombre sirve para reconocerlo mientras tanto.
+local GHOST_PREFIX = 'Ghost - '
+local GHOST_HIDE_DROP = 500 -- m: entre pasadas el servidor lo esconde 1000 m bajo el circuito
+
+function M.isGhost(index)
+  local car = index and ac.getCar(index)
+  if not car then return false end
+  if car.sessionID == ghostSessionID() then return true end
+  local name = ac.getDriverName(index) or ''
+  return name:sub(1, #GHOST_PREFIX) == GHOST_PREFIX
+end
+
+-- True mientras el fantasma espera la siguiente pasada (escondido bajo el circuito).
+-- Se compara con la altura de nuestro coche, que esta en pits.
+function M.isHiddenGhost(index)
+  if not M.isGhost(index) then return false end
+  local car, me = ac.getCar(index), ac.getCar(0)
+  return car ~= nil and me ~= nil and car.position.y < me.position.y - GHOST_HIDE_DROP
+end
+
 local function isWatchable(car)
   return car and car.index ~= 0 and car.isConnected and car.isRemote
-      and not car.isAIControlled and car.sessionID ~= ghostSessionID()
+      and not car.isAIControlled
 end
 
 -- Lista de indices de coches que se pueden espectar ahora mismo.
@@ -1219,7 +1306,15 @@ local function updateCamera(dt)
   else
     data.companion = nearestCompanion(target)
   end
+  if data.companion and M.isHiddenGhost(data.companion) then data.companion = nil end
   local companion = data.companion and ac.getCar(data.companion)
+
+  -- Fantasma escondido entre pasadas: la camara se queda donde estaba y, al reaparecer en el
+  -- inicio de la pasada, salta alli directamente (sin cruzar el mapa).
+  if M.isHiddenGhost(data.target) then
+    cam.pos = nil
+    return
+  end
 
   local center = target.position
   local dist = 0
@@ -1297,6 +1392,7 @@ local ghostTimer = 0
 -- Llamado cada frame (tambien sin espectar: puede que alguien nos este mirando a nosotros).
 function M.update(dt)
   updateEmitter(dt)
+  updateGhostPedals(dt)
   if not data.active then return end
   if not isWatchable(ac.getCar(data.target)) then
     M.stop()
@@ -1309,7 +1405,7 @@ function M.update(dt)
     return core.notify(I18N.get('spectate.camera_lost'))
   end
   -- El estado del fantasma solo se refresca en la pestana Fantasma (admins): pedirlo aqui
-  -- para poder excluir su plaza de la lista.
+  -- para reconocer su plaza.
   ghostTimer = ghostTimer - dt
   if ghostTimer <= 0 then
     ghostTimer = 10
@@ -1570,6 +1666,8 @@ local strings = {
     ['spectate.hud_handbrake'] = 'HB',
     ['spectate.hud_gear'] = 'Gear %s',
     ['spectate.hud_angle'] = 'Angle',
+    ['spectate.ghost_waiting'] = 'Ghost: waiting for the next run',
+    ['spectate.ghost_note'] = 'This ghost run has no brake, clutch or handbrake data: they are only saved in runs recorded with the updated menu and server plugin.',
   },
   es = {
     ['color.green'] = 'Verde',
@@ -1767,6 +1865,8 @@ local strings = {
     ['spectate.hud_handbrake'] = 'F.MANO',
     ['spectate.hud_gear'] = 'Marcha %s',
     ['spectate.hud_angle'] = 'Ángulo',
+    ['spectate.ghost_waiting'] = 'Fantasma: esperando la siguiente pasada',
+    ['spectate.ghost_note'] = 'Esta pasada no tiene freno, embrague ni freno de mano: solo se guardan en las grabadas con el menú y el plugin del servidor actualizados.',
   },
 }
 
@@ -2445,6 +2545,10 @@ local function drawHeader(index, t, origin)
   ui.pushClipRect(origin, vec2(nameRight, origin.y + 26), true)
   textAt(name, origin, C.text, ui.Font.Title)
   ui.popClipRect()
+  if spectate.isHiddenGhost(index) then
+    textAt(I18N.get('spectate.ghost_waiting'), origin + vec2(0, 26), C.dim)
+    return
+  end
   local line = string.format('%d km/h   %s   %s %d°', math.floor((t.speed or 0) + 0.5),
       I18N.get('spectate.hud_gear', gearText(t.gear)), I18N.get('spectate.hud_angle'),
       math.floor(math.abs(t.drift or 0) + 0.5))
@@ -3151,6 +3255,13 @@ return function()
     smallText(I18N.get('spectate.watching', spectate.label(data.target)), C.accentHi)
     if data.companion then
       smallText(I18N.get('spectate.with', spectate.label(data.companion)))
+    end
+    -- Fantasma sin pedales (pasada antigua): avisar de por que salen sin datos.
+    for _, i in ipairs({ data.target, data.companion }) do
+      if spectate.isGhost(i) and not spectate.ghostHasPedals(i) then
+        smallText(I18N.get('spectate.ghost_note'))
+        break
+      end
     end
     ui.dummy(vec2(0, 4))
     if styledButton(I18N.get('spectate.stop'), vec2(-0.1, 34), true) then spectate.stop() end

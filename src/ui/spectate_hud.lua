@@ -86,6 +86,10 @@ local function drawHeader(index, t, origin)
   ui.pushClipRect(origin, vec2(nameRight, origin.y + 26), true)
   textAt(name, origin, C.text, ui.Font.Title)
   ui.popClipRect()
+  if spectate.isHiddenGhost(index) then
+    textAt(I18N.get('spectate.ghost_waiting'), origin + vec2(0, 26), C.dim)
+    return
+  end
   local line = string.format('%d km/h   %s   %s %d°', math.floor((t.speed or 0) + 0.5),
       I18N.get('spectate.hud_gear', gearText(t.gear)), I18N.get('spectate.hud_angle'),
       math.floor(math.abs(t.drift or 0) + 0.5))

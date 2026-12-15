@@ -16,6 +16,10 @@ public sealed class GhostRecorder
     private uint _baseTs;
     private uint _lastTs;
     private bool _full;
+    // Últimos pedales recibidos del menú del piloto (ACP_GhostPedals). Se copian en cada muestra.
+    private byte _brake, _clutch, _handbrake;
+    private short _steer;
+    private bool _hasPedals;
 
     public GhostRecorder(EntryCar car, int maxSeconds)
     {
@@ -30,6 +34,24 @@ public sealed class GhostRecorder
     public bool Full
     {
         get { lock (_lock) return _full; }
+    }
+
+    /// <summary>True si ha llegado algún paquete de pedales durante la grabación.</summary>
+    public bool HasPedals
+    {
+        get { lock (_lock) return _hasPedals; }
+    }
+
+    public void SetPedals(byte brake, byte clutch, byte handbrake, short steer)
+    {
+        lock (_lock)
+        {
+            _brake = brake;
+            _clutch = clutch;
+            _handbrake = handbrake;
+            _steer = steer;
+            _hasPedals = true;
+        }
     }
 
     public int ElapsedMs
@@ -78,7 +100,11 @@ public sealed class GhostRecorder
                 StatusFlag = (uint)update.StatusFlag,
                 Gas = update.Gas,
                 PerformanceDelta = update.PerformanceDelta,
-                NormalizedPosition = update.NormalizedPosition
+                NormalizedPosition = update.NormalizedPosition,
+                Brake = _brake,
+                Clutch = _clutch,
+                Handbrake = _handbrake,
+                Steer = _steer
             });
         }
     }

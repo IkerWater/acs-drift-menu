@@ -34,7 +34,11 @@ servidor muestran un aviso de conexión.
   embrague y el freno de mano solo se ven en pilotos que tienen el menú cargado; el resto
   llega por la red de AC. Si los dos coches del plano se tocan, el fondo de la telemetría
   parpadea dos veces en rojo (lo avisa el menú del propio piloto, así que basta con que uno
-  de los dos lo tenga cargado).
+  de los dos lo tenga cargado). El fantasma cargado también aparece en la lista, para
+  estudiar su pasada, con la misma telemetría que un piloto. El freno, el embrague y el freno
+  de mano solo están en las pasadas grabadas con el menú y el plugin del servidor
+  actualizados; en las antiguas salen sin datos. Entre pasadas la cámara espera en su sitio
+  hasta que vuelve a salir.
 - **Administración:** las opciones de admin solo aparecen para los administradores
   reconocidos, y permiten cambiar de preset del servidor con aviso previo a todos los
   jugadores.

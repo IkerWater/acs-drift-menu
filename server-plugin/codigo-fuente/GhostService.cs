@@ -30,6 +30,8 @@ public class GhostService : BackgroundService
         public long LastPoseLogMs { get; set; }
         // Último timestamp enviado a cada cliente (diagnóstico de saltos)
         public Dictionary<ACTcpClient, uint> LastTimestamp { get; } = new();
+        // Último envío de ACP_GhostTelem (reloj del servidor)
+        public long LastTelemMs { get; set; }
     }
 
     private const string Tag = "[Ghost]";
@@ -54,6 +56,10 @@ public class GhostService : BackgroundService
     private const uint LeadInStepMs = 50;
     // Tiempo que se espera la confirmación de una grabación antes de descartarla.
     private const long PendingTimeoutMs = 5 * 60 * 1000;
+    // Cadencia de ACP_GhostTelem durante la reproducción (~15 Hz, como la telemetría entre pilotos).
+    private const long TelemIntervalMs = 66;
+    // El volante viaja como ushort desplazado (ver GhostPedalsPacket).
+    private const int SteerOffset = 32768;
 
     // Estados que recibe el menú (ACP_GhostState.state)
     private const byte StateIdle = 0;
@@ -109,7 +115,10 @@ public class GhostService : BackgroundService
         _sessionManager = sessionManager;
 
         if (serverConfig.Extra.EnableClientMessages)
+        {
             clientMessageTypeManager.RegisterOnlineEvent<GhostActionPacket>(OnAction);
+            clientMessageTypeManager.RegisterOnlineEvent<GhostPedalsPacket>(OnPedals);
+        }
 
         entryCarManager.ClientConnected += OnClientConnected;
     }
@@ -191,6 +200,17 @@ public class GhostService : BackgroundService
             case 6: Delete(client, packet.Id); break;
             case 7: SavePending(client); break;
             case 8: DiscardPending(client); break;
+        }
+    }
+
+    // Pedales del piloto que graba (los manda su menú mientras graba). Se ignoran los de otros coches.
+    private void OnPedals(ACTcpClient client, GhostPedalsPacket packet)
+    {
+        lock (_lock)
+        {
+            var recorder = _recorder;
+            if (recorder == null || recorder.Car.Client != client) return;
+            recorder.SetPedals(packet.Brake, packet.Clutch, packet.Handbrake, (short)(packet.Steer - SteerOffset));
         }
     }
 
@@ -278,7 +298,8 @@ public class GhostService : BackgroundService
                 Author = _recAuthor,
                 AuthorGuid = _recAuthorGuid,
                 DurationMs = (int)samples[^1].TimeMs,
-                Created = DateTime.UtcNow
+                Created = DateTime.UtcNow,
+                HasPedals = recorder.HasPedals
             },
             Samples = samples,
             Owner = notify,
@@ -291,8 +312,8 @@ public class GhostService : BackgroundService
             SendState(notify, StatePending, seconds, 0, 0);
             Send(notify, $"Ghost recorded ({seconds} s). Save it or discard it from the menu (or /ghostsave, /ghostdiscard).");
         }
-        Log.Information("ClippingPoint Server: ghost recorded by {Name} ({Car}, {Seconds} s, {Raw} -> {Trimmed} samples), waiting for confirmation",
-            _recAuthor, _recCar, seconds, raw.Length, samples.Length);
+        Log.Information("ClippingPoint Server: ghost recorded by {Name} ({Car}, {Seconds} s, {Raw} -> {Trimmed} samples, pedals={Pedals}), waiting for confirmation",
+            _recAuthor, _recCar, seconds, raw.Length, samples.Length, recorder.HasPedals);
     }
 
     /// <summary>
@@ -616,7 +637,9 @@ public class GhostService : BackgroundService
         if (elapsed < g.Meta.DurationMs)
         {
             if (g.Visible != true) Show(g, elapsed);
-            SendPose(g, Interpolate(g.Samples, elapsed, g.AngleWrap));
+            var pose = Interpolate(g.Samples, elapsed, g.AngleWrap);
+            SendPose(g, pose);
+            SendTelemetry(g, pose);
         }
         else if (g.Visible != false)
         {
@@ -693,6 +716,30 @@ public class GhostService : BackgroundService
         }
     }
 
+    // Pedales y volante del fantasma para la vista de espectador (ACP_GhostTelem), solo si la pasada los tiene.
+    private void SendTelemetry(ActiveGhost g, GhostSample s)
+    {
+        if (!g.Meta.HasPedals) return;
+        var now = _sessionManager.ServerTimeMilliseconds;
+        if (now - g.LastTelemMs < TelemIntervalMs) return;
+        g.LastTelemMs = now;
+
+        var packet = new GhostTelemPacket
+        {
+            Slot = g.Slot.SessionId,
+            Gas = s.Gas,
+            Brake = s.Brake,
+            Clutch = s.Clutch,
+            Handbrake = s.Handbrake,
+            Steer = (ushort)(s.Steer + SteerOffset)
+        };
+        foreach (var client in _announced)
+        {
+            try { client.SendPacket(packet); }
+            catch (Exception ex) { Log.Debug(ex, "ClippingPoint Server: could not send ghost telemetry to {Name}", client.Name); }
+        }
+    }
+
     private void SendVisibility(ActiveGhost g, CSPCarVisibility visible)
     {
         foreach (var client in _announced)
@@ -748,7 +795,11 @@ public class GhostService : BackgroundService
             StatusFlag = a.StatusFlag,
             Gas = LerpByte(a.Gas, b.Gas, u),
             PerformanceDelta = a.PerformanceDelta,
-            NormalizedPosition = a.NormalizedPosition + (b.NormalizedPosition - a.NormalizedPosition) * u
+            NormalizedPosition = a.NormalizedPosition + (b.NormalizedPosition - a.NormalizedPosition) * u,
+            Brake = LerpByte(a.Brake, b.Brake, u),
+            Clutch = LerpByte(a.Clutch, b.Clutch, u),
+            Handbrake = LerpByte(a.Handbrake, b.Handbrake, u),
+            Steer = (short)Math.Round(a.Steer + (b.Steer - a.Steer) * (double)u)
         };
     }
 

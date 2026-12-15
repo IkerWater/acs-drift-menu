@@ -74,3 +74,47 @@ public class GhostStatePacket : OnlineEvent<GhostStatePacket>
     [OnlineEventField(Name = "id")]
     public ushort Id;
 }
+
+/// <summary>Cliente → servidor: pedales y volante del piloto mientras graba un fantasma (los paquetes
+/// de posición de AC no llevan freno, embrague ni freno de mano). Solo se aceptan del coche que graba.</summary>
+[OnlineEvent(Key = "ACP_GhostPedals")]
+public class GhostPedalsPacket : OnlineEvent<GhostPedalsPacket>
+{
+    [OnlineEventField(Name = "brake")]
+    public byte Brake;
+
+    [OnlineEventField(Name = "clutch")]
+    public byte Clutch;
+
+    [OnlineEventField(Name = "handbrake")]
+    public byte Handbrake;
+
+    // Grados del volante + 32768 (ushort: los paquetes servidor-cliente solo usan tipos sin signo ya probados).
+    [OnlineEventField(Name = "steer")]
+    public ushort Steer;
+}
+
+/// <summary>Servidor → clientes: telemetría del fantasma durante la reproducción, para la vista de
+/// espectador. Solo se envía si la pasada se grabó con pedales (GhostMeta.HasPedals).</summary>
+[OnlineEvent(Key = "ACP_GhostTelem")]
+public class GhostTelemPacket : OnlineEvent<GhostTelemPacket>
+{
+    [OnlineEventField(Name = "slot")]
+    public byte Slot;
+
+    [OnlineEventField(Name = "gas")]
+    public byte Gas;
+
+    [OnlineEventField(Name = "brake")]
+    public byte Brake;
+
+    [OnlineEventField(Name = "clutch")]
+    public byte Clutch;
+
+    [OnlineEventField(Name = "handbrake")]
+    public byte Handbrake;
+
+    // Grados del volante + 32768, como en ACP_GhostPedals.
+    [OnlineEventField(Name = "steer")]
+    public ushort Steer;
+}

@@ -5,7 +5,8 @@ using Serilog;
 namespace AcsDriftServerPlugin;
 
 /// <summary>
-/// Muestra de una pasada. En disco ocupa 60 bytes (ver ghost-ia-replay-diseno.md §4.2).
+/// Muestra de una pasada. En disco ocupa 60 bytes en la versión 1 y 65 en la 2, que añade freno,
+/// embrague, freno de mano y volante (los manda el menú del piloto: ver GhostMeta.HasPedals).
 /// </summary>
 public struct GhostSample
 {
@@ -25,6 +26,11 @@ public struct GhostSample
     public byte Gas;
     public short PerformanceDelta;
     public float NormalizedPosition;
+    // Versión 2. En pasadas de la versión 1 (o grabadas sin el menú) quedan a 0.
+    public byte Brake;
+    public byte Clutch;
+    public byte Handbrake;
+    public short Steer; // grados del volante, como ac.getCar().steer
 }
 
 /// <summary>Metadatos de una pasada (archivo &lt;id&gt;.json).</summary>
@@ -40,6 +46,9 @@ public class GhostMeta
     public int Samples { get; set; }
     public DateTime Created { get; set; }
     public int FormatVersion { get; set; } = GhostFile.Version;
+    // True si durante la grabación llegaron pedales del menú del piloto (ACP_GhostPedals).
+    // Las pasadas antiguas no lo tienen en el .json y se leen como false.
+    public bool HasPedals { get; set; }
 }
 
 /// <summary>
@@ -48,8 +57,9 @@ public class GhostMeta
 /// </summary>
 public static class GhostFile
 {
-    public const byte Version = 1;
-    public const int SampleSize = 60;
+    public const byte Version = 2;
+    public const int SampleSizeV1 = 60;
+    public const int SampleSize = 65;
 
     private static readonly byte[] Magic = "ACSG"u8.ToArray();
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
@@ -147,6 +157,10 @@ public static class GhostFile
                 w.Write(s.Gas);
                 w.Write(s.PerformanceDelta);
                 w.Write(s.NormalizedPosition);
+                w.Write(s.Brake);
+                w.Write(s.Clutch);
+                w.Write(s.Handbrake);
+                w.Write(s.Steer);
             }
         }
         File.Move(tmp, path, true);
@@ -160,7 +174,8 @@ public static class GhostFile
         if (!r.ReadBytes(Magic.Length).SequenceEqual(Magic))
             throw new InvalidDataException($"{path}: no es una pasada de ClippingPoint");
         var version = r.ReadByte();
-        if (version != Version)
+        // Se siguen leyendo las pasadas de la versión 1 (sin pedales).
+        if (version != 1 && version != Version)
             throw new InvalidDataException($"{path}: versión de formato {version} no soportada");
 
         var count = r.ReadUInt32();
@@ -186,6 +201,13 @@ public static class GhostFile
                 PerformanceDelta = r.ReadInt16(),
                 NormalizedPosition = r.ReadSingle()
             };
+            if (version >= 2)
+            {
+                samples[i].Brake = r.ReadByte();
+                samples[i].Clutch = r.ReadByte();
+                samples[i].Handbrake = r.ReadByte();
+                samples[i].Steer = r.ReadInt16();
+            }
         }
         return samples;
     }

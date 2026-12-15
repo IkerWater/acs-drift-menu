@@ -38,6 +38,13 @@ return function()
     if data.companion then
       smallText(I18N.get('spectate.with', spectate.label(data.companion)))
     end
+    -- Fantasma sin pedales (pasada antigua): avisar de por que salen sin datos.
+    for _, i in ipairs({ data.target, data.companion }) do
+      if spectate.isGhost(i) and not spectate.ghostHasPedals(i) then
+        smallText(I18N.get('spectate.ghost_note'))
+        break
+      end
+    end
     ui.dummy(vec2(0, 4))
     if styledButton(I18N.get('spectate.stop'), vec2(-0.1, 34), true) then spectate.stop() end
   else

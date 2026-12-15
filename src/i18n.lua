@@ -199,6 +199,8 @@ local strings = {
     ['spectate.hud_handbrake'] = 'HB',
     ['spectate.hud_gear'] = 'Gear %s',
     ['spectate.hud_angle'] = 'Angle',
+    ['spectate.ghost_waiting'] = 'Ghost: waiting for the next run',
+    ['spectate.ghost_note'] = 'This ghost run has no brake, clutch or handbrake data: they are only saved in runs recorded with the updated menu and server plugin.',
   },
   es = {
     ['color.green'] = 'Verde',
@@ -396,6 +398,8 @@ local strings = {
     ['spectate.hud_handbrake'] = 'F.MANO',
     ['spectate.hud_gear'] = 'Marcha %s',
     ['spectate.hud_angle'] = 'Ángulo',
+    ['spectate.ghost_waiting'] = 'Fantasma: esperando la siguiente pasada',
+    ['spectate.ghost_note'] = 'Esta pasada no tiene freno, embrague ni freno de mano: solo se guardan en las grabadas con el menú y el plugin del servidor actualizados.',
   },
 }
 
