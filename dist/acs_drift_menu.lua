@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-15 16:48).
+-- GENERADO EL (2026-12-15 17:06).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -1058,7 +1058,14 @@ end
 --    otro coche (los indices de coche son distintos en cada cliente).
 local CONTACT_RANGE = 10     -- m: el coche tocado tiene que estar a esta distancia
 local CONTACT_COOLDOWN = 1   -- s entre avisos de la misma pareja (al enviar y al recibir)
-local CONTACT_SHRINK = 0.05  -- m que se quitan a cada semieje: hace falta solaparse ~10 cm
+-- Margen que se quita a cada semieje de la caja: hace falta solaparse el doble para que
+-- cuente. A lo ancho es mayor porque la caja incluye los retrovisores. Subirlos si sigue
+-- habiendo falsos positivos; bajarlos si se escapan toques reales.
+local CONTACT_SHRINK_SIDE = 0.15 -- m (solape lateral de ~30 cm)
+local CONTACT_SHRINK_LONG = 0.10 -- m (solape frontal/trasero de ~20 cm)
+-- El solape tiene que durar al menos esto: la posicion de los coches remotos se extrapola y
+-- a veces "salta" un instante uno sobre otro sin que se hayan tocado.
+local CONTACT_MIN_TIME = 0.06    -- s
 local CONTACT_MAX_DY = 1.5   -- m de diferencia de altura entre los centros
 
 local function indexOfSession(id)
@@ -1106,8 +1113,8 @@ local function footprint(car)
   local pos = car.position + side * center.x + car.up * center.y + look * center.z
   return {
     x = pos.x, y = pos.y, z = pos.z,
-    lx = look.x / ll, lz = look.z / ll, hl = math.max(0, size.z / 2 - CONTACT_SHRINK),
-    sx = side.x / sl, sz = side.z / sl, hs = math.max(0, size.x / 2 - CONTACT_SHRINK),
+    lx = look.x / ll, lz = look.z / ll, hl = math.max(0, size.z / 2 - CONTACT_SHRINK_LONG),
+    sx = side.x / sl, sz = side.z / sl, hs = math.max(0, size.x / 2 - CONTACT_SHRINK_SIDE),
   }
 end
 
@@ -1127,7 +1134,8 @@ local function footprintsOverlap(a, b)
   return true
 end
 
-local wasOverlapping = false
+local overlapSince = nil -- os.clock() desde que los dos coches se solapan
+local overlapFlashed = false
 -- Llamado cada frame mientras se especta, despues de actualizar el acompanante.
 local function checkGeometricContact(hidden)
   local a, b = data.target, data.companion
@@ -1136,9 +1144,17 @@ local function checkGeometricContact(hidden)
     local fa, fb = footprint(ac.getCar(a)), footprint(ac.getCar(b))
     overlapping = fa ~= nil and fb ~= nil and footprintsOverlap(fa, fb)
   end
-  -- Solo al empezar a solaparse: un roce largo no debe parpadear sin parar.
-  if overlapping and not wasOverlapping then flashContact(a, b, 'geometry') end
-  wasOverlapping = overlapping
+  if not overlapping then
+    overlapSince, overlapFlashed = nil, false
+    return
+  end
+  local now = os.clock()
+  overlapSince = overlapSince or now
+  -- Una vez por solape (un roce largo no debe parpadear sin parar) y solo si dura lo minimo.
+  if not overlapFlashed and now - overlapSince >= CONTACT_MIN_TIME then
+    overlapFlashed = true
+    flashContact(a, b, 'geometry')
+  end
 end
 
 -- Coche con el que acabamos de chocar. collidedWith solo dice "0 = pista, otro = coche", sin
