@@ -38,6 +38,7 @@ public class AcsDriftServerPlugin : BackgroundService
     private readonly EntryCarManager _entryCarManager;
     private readonly TrackCatalog _catalog;
     private readonly PresetCatalog _presetCatalog;
+    private readonly CompetitionService _competition;
 
     private readonly object _lock = new();
     private VoteState? _vote;
@@ -52,6 +53,7 @@ public class AcsDriftServerPlugin : BackgroundService
         EntryCarManager entryCarManager,
         TrackCatalog catalog,
         PresetCatalog presetCatalog,
+        CompetitionService competition,
         CSPServerScriptProvider scriptProvider,
         CSPClientMessageTypeManager clientMessageTypeManager,
         CSPFeatureManager cspFeatureManager)
@@ -61,6 +63,7 @@ public class AcsDriftServerPlugin : BackgroundService
         _entryCarManager = entryCarManager;
         _catalog = catalog;
         _presetCatalog = presetCatalog;
+        _competition = competition;
 
         if (serverConfig.Extra.EnableClientMessages)
         {
@@ -96,6 +99,18 @@ public class AcsDriftServerPlugin : BackgroundService
     private void Broadcast(string message) => _entryCarManager.BroadcastChat($"{Tag} {message}");
 
     private int ConnectedCount() => _entryCarManager.ConnectedCars.Count;
+
+    /// <summary>Votación abierta o cambio de circuito/preset en marcha. Sin lock: lo consulta CompetitionService
+    /// con el suyo tomado (el plugin solo lee CompetitionService.IsActive, también sin lock).</summary>
+    internal bool ChangePending => _vote != null || _pendingEntry != null || _pendingPreset != null || _restarting;
+
+    // Un reinicio borraría la competición (vive en memoria): no se cambia de circuito ni de preset mientras dure.
+    private bool BlockedByCompetition(ACTcpClient client)
+    {
+        if (!_competition.IsActive) return false;
+        Send(client, "A drift competition is running: finish or cancel it first.");
+        return true;
+    }
 
     private (string Track, string Layout) CurrentTrack => TrackOf(_serverConfig);
 
@@ -157,6 +172,7 @@ public class AcsDriftServerPlugin : BackgroundService
         {
             if (_pendingEntry != null || _pendingPreset != null || _restarting) { Send(client, "A track or preset change is already in progress."); return; }
             if (_vote != null) { Send(client, "A vote is already in progress. Vote with /mapyes or /mapno."); return; }
+            if (BlockedByCompetition(client)) return;
 
             var now = DateTime.UtcNow;
             if (now < _nextAllowedStart) { Send(client, $"Wait {Remaining(_nextAllowedStart)} s before proposing another track."); return; }
@@ -230,6 +246,7 @@ public class AcsDriftServerPlugin : BackgroundService
         lock (_lock)
         {
             if (_restarting || _pendingEntry != null || _pendingPreset != null) { Send(client, "A track or preset change is already in progress."); return; }
+            if (BlockedByCompetition(client)) return;
             if (!_catalog.TryGet(id, out var entry)) { Send(client, "Invalid number. Check the list with /maplist."); return; }
             _vote = null;
             _pendingEntry = entry;
@@ -251,6 +268,7 @@ public class AcsDriftServerPlugin : BackgroundService
                 Send(client, "A change is already in progress.");
                 return;
             }
+            if (BlockedByCompetition(client)) return;
             if (!_presetCatalog.TryGet(id, out var preset))
             {
                 Send(client, "Invalid preset. Reload the menu and try again.");

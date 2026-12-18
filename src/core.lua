@@ -76,6 +76,7 @@ M.state = {
   carID = nil,            -- id del coche elegido en la pestana 'car' (lista leida del servidor)
   message = '', messageTime = 0,
   savedPoint = nil,
+  typing = false,         -- un campo de puntos del juez esta activo (ver keyboardCaptured)
   -- Preferencias locales persistidas en CSP.
   settings = {
     language    = language, -- en | es; CSP Lua API does not expose a documented game-language getter.
@@ -114,6 +115,16 @@ function M.pressedToggleKeyName()
       return candidate.name
     end
   end
+end
+
+-- True mientras se escribe en cualquier campo de texto: los del menu, el chat de CSP o cualquier
+-- otra ventana IMGUI (ac.getUI().wantCaptureKeyboard). Mientras tanto ninguna tecla del menu
+-- (abrir/cerrar, volver al punto, grabar fantasma, panel del juez) debe actuar.
+-- state.typing es un respaldo propio por si CSP no lo marcara en algun caso.
+function M.keyboardCaptured()
+  if M.state.typing then return true end
+  local ok, captured = pcall(function() return ac.getUI().wantCaptureKeyboard end)
+  return ok and captured == true
 end
 
 function M.notify(text)

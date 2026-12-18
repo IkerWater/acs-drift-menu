@@ -31,9 +31,9 @@ function M.teleportToPits()
   end, I18N.get('common.unavailable'))
 end
 
--- Escucha el boton de retorno aunque el menu este cerrado.
+-- Escucha el boton de retorno aunque el menu este cerrado (no mientras se escribe).
 function M.update(dt)
-  if M.returnButton:pressed() then
+  if M.returnButton:pressed() and not core.keyboardCaptured() then
     M.teleportToPoint()
   end
 end

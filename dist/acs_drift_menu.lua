@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-15 17:06).
+-- GENERADO EL (2026-12-17 17:29).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -116,6 +116,7 @@ M.state = {
   carID = nil,            -- id del coche elegido en la pestana 'car' (lista leida del servidor)
   message = '', messageTime = 0,
   savedPoint = nil,
+  typing = false,         -- un campo de puntos del juez esta activo (ver keyboardCaptured)
   -- Preferencias locales persistidas en CSP.
   settings = {
     language    = language, -- en | es; CSP Lua API does not expose a documented game-language getter.
@@ -154,6 +155,16 @@ function M.pressedToggleKeyName()
       return candidate.name
     end
   end
+end
+
+-- True mientras se escribe en cualquier campo de texto: los del menu, el chat de CSP o cualquier
+-- otra ventana IMGUI (ac.getUI().wantCaptureKeyboard). Mientras tanto ninguna tecla del menu
+-- (abrir/cerrar, volver al punto, grabar fantasma, panel del juez) debe actuar.
+-- state.typing es un respaldo propio por si CSP no lo marcara en algun caso.
+function M.keyboardCaptured()
+  if M.state.typing then return true end
+  local ok, captured = pcall(function() return ac.getUI().wantCaptureKeyboard end)
+  return ok and captured == true
 end
 
 function M.notify(text)
@@ -385,6 +396,408 @@ end
 return M
 end
 
+-- ===== modulo: features/competition (src/features/competition.lua) =====
+__modules['features/competition'] = function()
+-- Competicion de drift con juez (servidor: CompetitionService del plugin).
+-- El servidor es la autoridad: las acciones van por evento online (ACP_CompAction), los avisos
+-- llegan por ACP_CompNotice y el estado completo se lee de /comp/state. Cada menu se reconoce
+-- comparando su sessionID con los del estado (el HTTP no sabe que jugador pregunta).
+-- Convenciones del estado: ids de inscrito desde 1 (0 = nadie), puntos x10 (-1 = sin puntuar),
+-- sessionId -1 = desconectado. Sin null dentro de listas.
+local core = import('core')
+local net = import('net')
+local admin = import('features/admin')
+local I18N = import('i18n')
+
+local M = {}
+
+-- Campos en orden alfabetico, igual que en Packets.cs (CompActionPacket / CompNoticePacket).
+local actionEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_CompAction'),
+  action = ac.StructItem.uint8(),
+  extra = ac.StructItem.uint8(),
+  target = ac.StructItem.uint8(),
+  value = ac.StructItem.uint16(),
+})
+
+local ACT = {
+  create = 1, join = 2, decline = 3, remove = 4, startQualifying = 5, call = 6, score = 7,
+  go = 8, tieUp = 9, closeQualifying = 10, callBattle = 11, winner = 12, omt = 13,
+  cancel = 14, close = 15, takeOver = 16,
+}
+
+-- ACP_CompNotice.kind
+local N = {
+  invite = 1, qualifyingStarted = 2, called = 3, go = 4, score = 5, bracketReady = 6,
+  battleCalled = 7, battleWinner = 8, omt = 9, podium = 10, cancelled = 11, error = 12,
+  joined = 13, left = 14, judgeChanged = 15, tieBreak = 16,
+}
+M.N = N
+
+local CLEAR_SCORE = 65535
+local POLL_IDLE = 3      -- s entre consultas sin competicion
+local POLL_ACTIVE = 1    -- s con competicion en marcha
+local NOTICE_WAIT = 2    -- s maximos esperando el estado para poner nombres a un aviso
+local NOTICE_TIME = 6    -- s en pantalla
+local NOTICE_TIME_MINE = 10
+local PODIUM_TIME = 15
+
+local data = {
+  state = nil, stateError = nil, stateAt = -100,
+  byId = {}, battles = {},
+  pollTimer = 0, polling = false,
+  pending = {},        -- avisos recibidos esperando nombres
+  notices = {},        -- { text, mine, at, time }
+  lights = nil,        -- { goAt, a, b } semaforo de salida
+  podiumAt = nil,
+  inviteClosedFor = nil, -- id de competicion cuya invitacion se ha respondido en este cliente
+  judgeOpen = false, judgeMin = false, viewerOpen = false,
+  judgeButton = ac.ControlButton('__CLIPPINGPOINT_JUDGE'),
+  inputs = {},         -- textos de los campos de puntos ([id .. '_' .. pasada])
+  synced = {},         -- valor del servidor que se copio por ultima vez a cada campo
+  activeInput = nil,
+  selectedBattle = nil,
+  confirmCancel = false,
+  bracketByes = false, bracketSize = nil,
+}
+M.data = data
+
+-- ------------------------------------------------------------------ identidad
+local function mySession()
+  local me = ac.getCar(0)
+  return me and me.sessionID or -2
+end
+
+function M.phase()
+  return data.state and data.state.phase or 'none'
+end
+
+function M.active()
+  local p = M.phase()
+  return p == 'registration' or p == 'qualifying' or p == 'bracket'
+end
+
+function M.exists()
+  return M.phase() ~= 'none'
+end
+
+function M.isJudge()
+  local s = data.state
+  if not s then return false end
+  local me = mySession()
+  for _, j in ipairs(s.judges or {}) do
+    if j.sessionId == me then return true end
+  end
+  return false
+end
+
+function M.judgeOnline()
+  for _, j in ipairs(data.state and data.state.judges or {}) do
+    if j.sessionId >= 0 then return true end
+  end
+  return false
+end
+
+function M.judgeName()
+  local j = data.state and data.state.judges and data.state.judges[1]
+  return j and j.name or '?'
+end
+
+function M.entrant(id)
+  return data.byId[id]
+end
+
+function M.name(id)
+  local e = data.byId[id]
+  return e and e.name or '?'
+end
+
+function M.myEntrant()
+  local me = mySession()
+  for _, e in ipairs(data.state and data.state.entrants or {}) do
+    if e.sessionId == me then return e end
+  end
+  return nil
+end
+
+function M.isMe(id)
+  local e = data.byId[id]
+  return e ~= nil and e.sessionId == mySession()
+end
+
+function M.battle(id)
+  return data.battles[id]
+end
+
+function M.declinedByMe()
+  local s = data.state
+  if not s then return false end
+  if data.inviteClosedFor == s.id then return true end
+  local me = mySession()
+  for _, sid in ipairs(s.declined or {}) do
+    if sid == me then return true end
+  end
+  return false
+end
+
+-- Invitacion pendiente: inscripcion abierta, no soy juez, ni inscrito, ni la he rechazado.
+function M.showInvite()
+  return M.phase() == 'registration' and not M.isJudge() and M.myEntrant() == nil
+      and not M.declinedByMe()
+end
+
+-- Indice de coche de un inscrito en ESTE cliente (para la camara de espectador), o nil.
+function M.carIndex(id)
+  local e = data.byId[id]
+  if not e or e.sessionId < 0 then return nil end
+  for i = 1, ac.getSim().carsCount - 1 do
+    local car = ac.getCar(i)
+    if car and car.isConnected and car.sessionID == e.sessionId then return i end
+  end
+  return nil
+end
+
+function M.formatScore(v)
+  if type(v) ~= 'number' or v < 0 then return '—' end
+  return string.format('%.1f', v / 10)
+end
+
+-- Texto del usuario -> puntos x10 (acepta coma decimal). nil si no es valido; false si esta vacio.
+function M.parseScore(text)
+  text = tostring(text or ''):gsub('%s', ''):gsub(',', '.')
+  if text == '' then return false end
+  local v = tonumber(text)
+  if not v or v < 0 or v > 100 then return nil end
+  return math.floor(v * 10 + 0.5)
+end
+
+-- ------------------------------------------------------------------ estado (HTTP)
+local function indexState(s)
+  data.byId, data.battles = {}, {}
+  for _, e in ipairs(s.entrants or {}) do data.byId[e.id] = e end
+  for _, b in ipairs(s.bracket and s.bracket.battles or {}) do data.battles[b.id] = b end
+end
+
+local flushNotices -- se define abajo
+
+function M.refresh()
+  if data.polling then return end
+  data.polling = true
+  -- stateAt = cuando se PIDIO el estado: un aviso solo se resuelve con un estado pedido despues.
+  local requestedAt = os.clock()
+  net.getJson('/comp/state', function(s, err)
+    data.polling = false
+    if not s then
+      data.stateError = tostring(err)
+      return
+    end
+    if requestedAt < data.stateAt then return end -- respuesta vieja que llega tarde
+    local previousId = data.state and data.state.id
+    data.state, data.stateError, data.stateAt = s, nil, requestedAt
+    indexState(s)
+    if previousId ~= s.id then
+      -- Competicion nueva: se olvidan las decisiones locales de la anterior.
+      data.inputs, data.synced, data.selectedBattle, data.confirmCancel = {}, {}, nil, false
+    end
+    if s.phase == 'none' then data.judgeOpen, data.viewerOpen = false, false end
+    flushNotices(false)
+  end)
+end
+
+function M.retry()
+  data.polling = false
+  M.refresh()
+end
+
+-- ------------------------------------------------------------------ acciones
+local function send(action, target, value, extra)
+  local ok, err = pcall(function()
+    actionEvent({ action = action, extra = extra or 0, target = target or 0, value = value or 0 })
+  end)
+  if not ok then
+    core.notify(I18N.get('comp.action_error', tostring(err)))
+    ac.log('[ClippingPoint] Competition action failed: ' .. tostring(err))
+    return false
+  end
+  data.pollTimer = math.min(data.pollTimer, 0.3) -- ver el resultado enseguida
+  return true
+end
+
+function M.create()
+  if send(ACT.create) then data.judgeOpen, data.judgeMin = true, false end
+end
+function M.join()
+  if send(ACT.join) and data.state then data.inviteClosedFor = data.state.id end
+end
+function M.decline()
+  if send(ACT.decline) and data.state then data.inviteClosedFor = data.state.id end
+end
+function M.remove(id) send(ACT.remove, id) end
+function M.startQualifying() send(ACT.startQualifying) end
+function M.call(id) send(ACT.call, id) end
+function M.go() send(ACT.go) end
+function M.tieUp(id) send(ACT.tieUp, id) end
+function M.closeQualifying(size, byes) send(ACT.closeQualifying, 0, size, byes and 1 or 0) end
+function M.callBattle(id) send(ACT.callBattle, id) end
+function M.winner(id, side) send(ACT.winner, id, 0, side) end
+function M.omt(id) send(ACT.omt, id) end
+function M.close() send(ACT.close) end
+function M.takeOver()
+  if send(ACT.takeOver) then data.judgeOpen, data.judgeMin = true, false end
+end
+
+-- score: puntos x10, o false para borrar la pasada.
+function M.score(id, run, score)
+  send(ACT.score, id, score == false and CLEAR_SCORE or score, run)
+end
+
+-- Primer clic pide confirmacion (como borrar un fantasma).
+function M.cancel()
+  if not data.confirmCancel then
+    data.confirmCancel = true
+    return
+  end
+  data.confirmCancel = false
+  send(ACT.cancel)
+end
+
+-- ------------------------------------------------------------------ avisos (ACP_CompNotice)
+local function push(text, mine, time)
+  table.insert(data.notices, { text = text, mine = mine or false, at = os.clock(), time = time or NOTICE_TIME })
+  while #data.notices > 5 do table.remove(data.notices, 1) end
+end
+
+-- Texto de un aviso ya con nombres. Devuelve nil si este cliente no tiene que verlo.
+local function noticeText(n)
+  local k, a, b = n.kind, n.a, n.b
+  local judge = M.isJudge()
+  if k == N.qualifyingStarted then return I18N.get('comp.n_qualifying') end
+  if k == N.called then
+    if M.isMe(a) then return I18N.get('comp.n_called_you'), true end
+    return I18N.get('comp.n_called', M.name(a))
+  end
+  if k == N.score then
+    return I18N.get('comp.n_score', M.name(a), b, M.formatScore(n.value)), M.isMe(a)
+  end
+  if k == N.bracketReady then return I18N.get('comp.n_bracket') end
+  if k == N.battleCalled then
+    if M.isMe(a) or M.isMe(b) then
+      return I18N.get(M.isMe(a) and 'comp.n_battle_you_lead' or 'comp.n_battle_you_chase', M.name(M.isMe(a) and b or a)), true
+    end
+    return I18N.get('comp.n_battle', M.name(a), M.name(b))
+  end
+  if k == N.battleWinner then return I18N.get('comp.n_winner', M.name(a), M.name(b)), M.isMe(a) or M.isMe(b) end
+  if k == N.omt then return I18N.get('comp.n_omt', M.name(a), M.name(b)), M.isMe(a) or M.isMe(b) end
+  if k == N.cancelled then return I18N.get('comp.n_cancelled') end
+  if k == N.error then return I18N.get('comp.err.' .. tostring(n.value)), true end
+  if k == N.judgeChanged then return I18N.get('comp.n_judge', M.judgeName()) end
+  if k == N.tieBreak then return I18N.get('comp.n_tie', M.name(a), M.name(b)), M.isMe(a) or M.isMe(b) end
+  -- Altas y bajas: solo le interesan al juez.
+  if k == N.joined and judge then return I18N.get('comp.n_joined', M.name(a)) end
+  if k == N.left and judge then return I18N.get('comp.n_left', n.name or M.name(a)) end
+  return nil
+end
+
+-- force: mostrar ya aunque no haya llegado el estado (con los nombres que haya).
+flushNotices = function(force)
+  local keep = {}
+  for _, n in ipairs(data.pending) do
+    if force or data.stateAt >= n.at then
+      local text, mine = noticeText(n)
+      if text then push(text, mine, mine and NOTICE_TIME_MINE or NOTICE_TIME) end
+    else
+      keep[#keep + 1] = n
+    end
+  end
+  data.pending = keep
+end
+
+-- Medio ping de este cliente en s (lo que tarda en llegar el aviso). 0 si CSP no lo da.
+local function halfPing()
+  local ok, ping = pcall(function() return ac.getCar(0).ping end)
+  if ok and type(ping) == 'number' and ping > 0 and ping < 1000 then return ping / 2000 end
+  return 0
+end
+
+local function onNotice(n)
+  if n.kind == N.go then
+    -- La salida no espera al estado: los pilotos llamados van en el propio aviso.
+    if M.isMe(n.a) or M.isMe(n.b) or M.isJudge() then
+      data.lights = { goAt = os.clock() + n.value / 1000 - halfPing(), a = n.a, b = n.b }
+    end
+    return
+  end
+  if n.kind == N.invite then
+    data.inviteClosedFor = nil
+  elseif n.kind == N.podium then
+    data.podiumAt = os.clock()
+  elseif n.kind == N.cancelled then
+    data.lights, data.podiumAt = nil, nil
+  elseif n.kind == N.left then
+    n.name = M.name(n.a) -- el estado nuevo ya no lo tendra
+  end
+  n.at = os.clock()
+  table.insert(data.pending, n)
+  data.pollTimer = 0
+  data.polling = false -- una peticion en vuelo puede ser anterior al aviso
+end
+
+ac.OnlineEvent({
+  ac.StructItem.key('ACP_CompNotice'),
+  a = ac.StructItem.uint8(),
+  b = ac.StructItem.uint8(),
+  kind = ac.StructItem.uint8(),
+  value = ac.StructItem.uint16(),
+}, function(sender, message)
+  if sender ~= nil then return end -- solo mensajes del propio servidor
+  onNotice({ kind = message.kind, a = message.a, b = message.b, value = message.value })
+end)
+
+function M.podiumVisible()
+  return data.podiumAt ~= nil and os.clock() - data.podiumAt < PODIUM_TIME
+end
+
+-- ------------------------------------------------------------------ bucle
+function M.update(dt)
+  if data.judgeButton:pressed() and not core.keyboardCaptured() then
+    if M.isJudge() then
+      data.judgeOpen = not data.judgeOpen or data.judgeMin
+      data.judgeMin = false
+    elseif M.exists() then
+      data.viewerOpen = not data.viewerOpen
+    end
+  end
+
+  data.pollTimer = data.pollTimer - dt
+  if data.pollTimer <= 0 then
+    data.pollTimer = M.exists() and POLL_ACTIVE or POLL_IDLE
+    M.refresh()
+    -- Juez que ha vuelto a entrar: el servidor solo le deja actuar como admin. features/admin solo
+    -- pregunta con el menu abierto; aqui se pregunta tambien con el cerrado hasta que haga /admin.
+    if M.isJudge() and not admin.data.isAdmin and not admin.data.statusRequestPending then
+      admin.request()
+    end
+  end
+
+  -- Avisos que llevan demasiado esperando el estado: salen con los nombres que haya.
+  for _, n in ipairs(data.pending) do
+    if os.clock() - n.at > NOTICE_WAIT then
+      flushNotices(true)
+      break
+    end
+  end
+
+  local now = os.clock()
+  for i = #data.notices, 1, -1 do
+    if now - data.notices[i].at > data.notices[i].time then table.remove(data.notices, i) end
+  end
+  if data.lights and now - data.lights.goAt > 2 then data.lights = nil end
+  if not admin.data.isAdmin and not M.isJudge() then data.confirmCancel = false end
+end
+
+return M
+end
+
 -- ===== modulo: features/ghost (src/features/ghost.lua) =====
 __modules['features/ghost'] = function()
 -- Fantasma: grabar una pasada y reproducirla contra el resto (servidor: GhostService).
@@ -557,7 +970,7 @@ end
 -- tabActive: la pestana Fantasma esta abierta (decide que se consulta).
 function M.update(dt, tabActive)
   -- Con una grabacion pendiente la tecla no hace nada: hay que guardarla o descartarla antes.
-  if ghost.recButton:pressed() and admin.data.isAdmin and not ghost.pending then
+  if ghost.recButton:pressed() and admin.data.isAdmin and not ghost.pending and not core.keyboardCaptured() then
     if ghost.recording then M.stopRecording() else M.startRecording() end
   end
 
@@ -1536,9 +1949,9 @@ function M.teleportToPits()
   end, I18N.get('common.unavailable'))
 end
 
--- Escucha el boton de retorno aunque el menu este cerrado.
+-- Escucha el boton de retorno aunque el menu este cerrado (no mientras se escribe).
 function M.update(dt)
-  if M.returnButton:pressed() then
+  if M.returnButton:pressed() and not core.keyboardCaptured() then
     M.teleportToPoint()
   end
 end
@@ -1751,6 +2164,115 @@ local strings = {
     ['spectate.hud_angle'] = 'Angle',
     ['spectate.ghost_waiting'] = 'Ghost: waiting for the next run',
     ['spectate.ghost_note'] = 'This ghost run has no brake, clutch or handbrake data: they are only saved in runs recorded with the updated menu and server plugin.',
+    ['tab.competition'] = 'Competition',
+    ['comp.action_error'] = 'Could not send the competition action: %s',
+    ['comp.none'] = 'There is no drift competition right now.',
+    ['comp.create_hint'] = 'Open a competition: every driver gets an invitation. You will be the judge: registrations, qualifying scores, the bracket and the starts are run from the judge panel, which also works on top of the spectator camera.',
+    ['comp.create'] = 'CREATE COMPETITION',
+    ['comp.status'] = 'Stage: %s  ·  Judge: %s',
+    ['comp.phase_none'] = 'No competition',
+    ['comp.phase_registration'] = 'Registration',
+    ['comp.phase_qualifying'] = 'Qualifying',
+    ['comp.phase_bracket'] = 'Battles',
+    ['comp.phase_finished'] = 'Finished',
+    ['comp.open_panel'] = 'OPEN JUDGE PANEL',
+    ['comp.hide_panel'] = 'HIDE JUDGE PANEL',
+    ['comp.cancel'] = 'CANCEL COMPETITION',
+    ['comp.confirm_cancel'] = 'CLICK AGAIN TO CANCEL IT',
+    ['comp.key_title'] = 'Panel key',
+    ['comp.key_hint'] = 'Opens or hides the competition window even with the menu closed.',
+    ['comp.join'] = 'JOIN',
+    ['comp.decline'] = 'NO THANKS',
+    ['comp.leave'] = 'LEAVE COMPETITION',
+    ['comp.you_joined'] = 'You are registered. Wait for the judge to start qualifying.',
+    ['comp.you_declined'] = 'You declined the invitation. You can still join while registration is open.',
+    ['comp.your_rank'] = 'Your qualifying position: %d  (best run %s)',
+    ['comp.spectator'] = 'You are not taking part in this competition.',
+    ['comp.judge_offline'] = 'The judge is not connected.',
+    ['comp.take_over'] = 'TAKE OVER AS JUDGE',
+    ['comp.open_view'] = 'SHOW STANDINGS / BRACKET',
+    ['comp.hide_view'] = 'HIDE STANDINGS / BRACKET',
+    ['comp.standings'] = 'Qualifying standings',
+    ['comp.registered'] = 'Registered drivers (%d)',
+    ['comp.no_entrants'] = 'No drivers yet.',
+    ['comp.declined_list'] = 'Declined: %s',
+    ['comp.registration_hint'] = 'When everyone you need has joined, start qualifying: registration closes.',
+    ['comp.start_qualifying'] = 'START QUALIFYING',
+    ['comp.judge_title'] = 'Judge',
+    ['comp.on_start'] = 'AT THE START LINE',
+    ['comp.go'] = 'START',
+    ['comp.call'] = 'CALL',
+    ['comp.watch'] = 'Watch with the spectator camera',
+    ['comp.remove'] = 'Remove from the competition',
+    ['comp.tie_up'] = 'Tie: move this driver up',
+    ['comp.offline'] = '(offline)',
+    ['comp.not_on_track'] = '%s is not on the server right now.',
+    ['comp.col_driver'] = 'DRIVER',
+    ['comp.col_run'] = 'RUN %d',
+    ['comp.col_best'] = 'BEST',
+    ['comp.score_invalid'] = 'Scores go from 0 to 100 (one decimal).',
+    ['comp.close_title'] = 'Close qualifying',
+    ['comp.mode_top'] = 'TOP N',
+    ['comp.mode_byes'] = 'BYES',
+    ['comp.top_n'] = 'TOP %d',
+    ['comp.top_hint'] = 'The last %d drivers of qualifying are out.',
+    ['comp.byes_hint'] = 'Byes: the best %d drivers go straight to the second round.',
+    ['comp.missing_scores'] = '%d drivers still need a score.',
+    ['comp.tied_hint'] = 'There are ties on both runs (highlighted): use the arrow to set the order.',
+    ['comp.close_qualifying'] = 'CLOSE QUALIFYING AND BUILD THE TOP %d',
+    ['comp.close_qualifying_none'] = 'CLOSE QUALIFYING',
+    ['comp.round_top'] = 'Top %d',
+    ['comp.round_quarter'] = 'Quarterfinals',
+    ['comp.round_semi'] = 'Semifinals',
+    ['comp.round_final'] = 'Final',
+    ['comp.round_third'] = '3rd place',
+    ['comp.bye'] = 'BYE',
+    ['comp.omt_badge'] = 'OMT %d',
+    ['comp.omt_count'] = 'One More Time x%d',
+    ['comp.select_battle'] = 'Select a battle in the bracket.',
+    ['comp.battle_waiting'] = 'Waiting for the previous battles.',
+    ['comp.battle_won'] = 'Winner: %s',
+    ['comp.bye_pass'] = '%s goes through (bye).',
+    ['comp.battle_order'] = 'Run 1: %s leads, %s chases. Run 2: swapped.',
+    ['comp.third_first'] = 'Run the battle for 3rd place before the final.',
+    ['comp.wins'] = '%s WINS',
+    ['comp.omt'] = 'OMT',
+    ['comp.close_competition'] = 'CLOSE COMPETITION',
+    ['comp.invite_title'] = 'Drift competition',
+    ['comp.invite_text'] = '%s has opened a drift competition. Do you want to take part?',
+    ['comp.lights_ready'] = 'GET READY',
+    ['comp.lights_go'] = 'GO!',
+    ['comp.podium_title'] = 'Podium',
+    ['comp.n_qualifying'] = 'Qualifying has started',
+    ['comp.n_called_you'] = 'YOU ARE CALLED TO THE START LINE',
+    ['comp.n_called'] = '%s to the start line',
+    ['comp.n_score'] = '%s · run %d: %s points',
+    ['comp.n_bracket'] = 'Qualifying closed: the bracket is ready',
+    ['comp.n_battle'] = 'Battle: %s vs %s to the start line',
+    ['comp.n_battle_you_lead'] = 'YOUR BATTLE vs %s: TO THE START LINE (you lead run 1)',
+    ['comp.n_battle_you_chase'] = 'YOUR BATTLE vs %s: TO THE START LINE (you chase in run 1)',
+    ['comp.n_winner'] = '%s beats %s',
+    ['comp.n_omt'] = 'ONE MORE TIME: %s vs %s',
+    ['comp.n_cancelled'] = 'The competition has been cancelled',
+    ['comp.n_judge'] = '%s is now the judge',
+    ['comp.n_joined'] = '%s joined the competition',
+    ['comp.n_left'] = '%s left the competition',
+    ['comp.n_tie'] = 'Tie-break by the judge: %s ahead of %s',
+    ['comp.judge_need_admin'] = 'You are the judge, but this connection is not an administrator: type /admin <password> in the chat to keep judging.',
+    ['comp.err.1'] = 'Only administrators can do that.',
+    ['comp.err.2'] = 'Only the judge can do that.',
+    ['comp.err.3'] = 'Not possible at this stage of the competition.',
+    ['comp.err.4'] = 'That driver or battle no longer exists.',
+    ['comp.err.5'] = 'Invalid value.',
+    ['comp.err.6'] = 'A competition is already running.',
+    ['comp.err.7'] = 'That battle is not ready (or nothing is called to the start line).',
+    ['comp.err.8'] = 'Run the battle for 3rd place before the final.',
+    ['comp.err.9'] = 'Every driver needs both qualifying scores.',
+    ['comp.err.10'] = 'Invalid bracket size for the number of drivers.',
+    ['comp.err.11'] = 'The judge is still connected.',
+    ['comp.err.12'] = 'The competition is full.',
+    ['comp.err.13'] = 'At least 2 drivers are needed.',
+    ['comp.err.14'] = 'The judge cannot be a driver of the competition.',
   },
   es = {
     ['color.green'] = 'Verde',
@@ -1950,6 +2472,115 @@ local strings = {
     ['spectate.hud_angle'] = 'Ángulo',
     ['spectate.ghost_waiting'] = 'Fantasma: esperando la siguiente pasada',
     ['spectate.ghost_note'] = 'Esta pasada no tiene freno, embrague ni freno de mano: solo se guardan en las grabadas con el menú y el plugin del servidor actualizados.',
+    ['tab.competition'] = 'Competición',
+    ['comp.action_error'] = 'No se pudo enviar la acción de la competición: %s',
+    ['comp.none'] = 'Ahora mismo no hay ninguna competición de drift.',
+    ['comp.create_hint'] = 'Abre una competición: todos los pilotos reciben una invitación. Tú serás el juez: inscripciones, puntos de clasificación, cuadro y salidas se llevan desde el panel de juez, que también funciona sobre la cámara de espectador.',
+    ['comp.create'] = 'CREAR COMPETICIÓN',
+    ['comp.status'] = 'Fase: %s  ·  Juez: %s',
+    ['comp.phase_none'] = 'Sin competición',
+    ['comp.phase_registration'] = 'Inscripción',
+    ['comp.phase_qualifying'] = 'Clasificación',
+    ['comp.phase_bracket'] = 'Batallas',
+    ['comp.phase_finished'] = 'Terminada',
+    ['comp.open_panel'] = 'ABRIR PANEL DE JUEZ',
+    ['comp.hide_panel'] = 'OCULTAR PANEL DE JUEZ',
+    ['comp.cancel'] = 'CANCELAR COMPETICIÓN',
+    ['comp.confirm_cancel'] = 'PULSA OTRA VEZ PARA CANCELARLA',
+    ['comp.key_title'] = 'Tecla del panel',
+    ['comp.key_hint'] = 'Abre u oculta la ventana de la competición aunque el menú esté cerrado.',
+    ['comp.join'] = 'UNIRME',
+    ['comp.decline'] = 'NO, GRACIAS',
+    ['comp.leave'] = 'SALIR DE LA COMPETICIÓN',
+    ['comp.you_joined'] = 'Estás inscrito. Espera a que el juez empiece la clasificación.',
+    ['comp.you_declined'] = 'Has rechazado la invitación. Puedes unirte mientras la inscripción siga abierta.',
+    ['comp.your_rank'] = 'Tu puesto en la clasificación: %d  (mejor pasada %s)',
+    ['comp.spectator'] = 'No participas en esta competición.',
+    ['comp.judge_offline'] = 'El juez no está conectado.',
+    ['comp.take_over'] = 'SER EL JUEZ',
+    ['comp.open_view'] = 'VER CLASIFICACIÓN / CUADRO',
+    ['comp.hide_view'] = 'OCULTAR CLASIFICACIÓN / CUADRO',
+    ['comp.standings'] = 'Clasificación',
+    ['comp.registered'] = 'Pilotos inscritos (%d)',
+    ['comp.no_entrants'] = 'Todavía no hay pilotos.',
+    ['comp.declined_list'] = 'Han rechazado: %s',
+    ['comp.registration_hint'] = 'Cuando se hayan unido todos los que necesitas, empieza la clasificación: se cierran las inscripciones.',
+    ['comp.start_qualifying'] = 'EMPEZAR CLASIFICACIÓN',
+    ['comp.judge_title'] = 'Juez',
+    ['comp.on_start'] = 'EN LA SALIDA',
+    ['comp.go'] = 'SALIDA',
+    ['comp.call'] = 'LLAMAR',
+    ['comp.watch'] = 'Ver con la cámara de espectador',
+    ['comp.remove'] = 'Quitar de la competición',
+    ['comp.tie_up'] = 'Empate: subir a este piloto',
+    ['comp.offline'] = '(desconectado)',
+    ['comp.not_on_track'] = '%s no está en el servidor ahora mismo.',
+    ['comp.col_driver'] = 'PILOTO',
+    ['comp.col_run'] = 'PASADA %d',
+    ['comp.col_best'] = 'MEJOR',
+    ['comp.score_invalid'] = 'Los puntos van de 0 a 100 (con un decimal).',
+    ['comp.close_title'] = 'Cerrar clasificación',
+    ['comp.mode_top'] = 'TOP N',
+    ['comp.mode_byes'] = 'BYES',
+    ['comp.top_n'] = 'TOP %d',
+    ['comp.top_hint'] = 'Los %d últimos de la clasificación quedan fuera.',
+    ['comp.byes_hint'] = 'Byes: los %d mejores pasan directos a la segunda ronda.',
+    ['comp.missing_scores'] = 'A %d pilotos les faltan puntos.',
+    ['comp.tied_hint'] = 'Hay empates en las dos pasadas (resaltados): ordénalos con la flecha.',
+    ['comp.close_qualifying'] = 'CERRAR CLASIFICACIÓN Y GENERAR EL TOP %d',
+    ['comp.close_qualifying_none'] = 'CERRAR CLASIFICACIÓN',
+    ['comp.round_top'] = 'Top %d',
+    ['comp.round_quarter'] = 'Cuartos',
+    ['comp.round_semi'] = 'Semifinales',
+    ['comp.round_final'] = 'Final',
+    ['comp.round_third'] = '3.er puesto',
+    ['comp.bye'] = 'BYE',
+    ['comp.omt_badge'] = 'OMT %d',
+    ['comp.omt_count'] = 'One More Time x%d',
+    ['comp.select_battle'] = 'Selecciona una batalla en el cuadro.',
+    ['comp.battle_waiting'] = 'Esperando a las batallas anteriores.',
+    ['comp.battle_won'] = 'Ganador: %s',
+    ['comp.bye_pass'] = '%s pasa directo (bye).',
+    ['comp.battle_order'] = 'Pasada 1: lidera %s, persigue %s. Pasada 2: al revés.',
+    ['comp.third_first'] = 'Haz la batalla por el 3.er puesto antes de la final.',
+    ['comp.wins'] = 'GANA %s',
+    ['comp.omt'] = 'OMT',
+    ['comp.close_competition'] = 'CERRAR COMPETICIÓN',
+    ['comp.invite_title'] = 'Competición de drift',
+    ['comp.invite_text'] = '%s ha abierto una competición de drift. ¿Quieres participar?',
+    ['comp.lights_ready'] = 'PREPARADOS',
+    ['comp.lights_go'] = '¡YA!',
+    ['comp.podium_title'] = 'Podio',
+    ['comp.n_qualifying'] = 'Empieza la clasificación',
+    ['comp.n_called_you'] = 'TE LLAMAN A LA LÍNEA DE SALIDA',
+    ['comp.n_called'] = '%s a la línea de salida',
+    ['comp.n_score'] = '%s · pasada %d: %s puntos',
+    ['comp.n_bracket'] = 'Clasificación cerrada: el cuadro está listo',
+    ['comp.n_battle'] = 'Batalla: %s vs %s a la línea de salida',
+    ['comp.n_battle_you_lead'] = 'TU BATALLA vs %s: A LA SALIDA (lideras la pasada 1)',
+    ['comp.n_battle_you_chase'] = 'TU BATALLA vs %s: A LA SALIDA (persigues en la pasada 1)',
+    ['comp.n_winner'] = '%s gana a %s',
+    ['comp.n_omt'] = 'ONE MORE TIME: %s vs %s',
+    ['comp.n_cancelled'] = 'La competición se ha cancelado',
+    ['comp.n_judge'] = '%s es ahora el juez',
+    ['comp.n_joined'] = '%s se ha unido a la competición',
+    ['comp.n_left'] = '%s ha salido de la competición',
+    ['comp.n_tie'] = 'Desempate del juez: %s por delante de %s',
+    ['comp.judge_need_admin'] = 'Eres el juez, pero esta conexión no es administrador: escribe /admin <contraseña> en el chat para seguir juzgando.',
+    ['comp.err.1'] = 'Solo los administradores pueden hacer eso.',
+    ['comp.err.2'] = 'Solo el juez puede hacer eso.',
+    ['comp.err.3'] = 'No es posible en esta fase de la competición.',
+    ['comp.err.4'] = 'Ese piloto o batalla ya no existe.',
+    ['comp.err.5'] = 'Valor no válido.',
+    ['comp.err.6'] = 'Ya hay una competición en marcha.',
+    ['comp.err.7'] = 'Esa batalla no está lista (o no hay nadie llamado a la salida).',
+    ['comp.err.8'] = 'Haz la batalla por el 3.er puesto antes de la final.',
+    ['comp.err.9'] = 'Todos los pilotos necesitan las dos pasadas puntuadas.',
+    ['comp.err.10'] = 'Tamaño de cuadro no válido para el número de pilotos.',
+    ['comp.err.11'] = 'El juez sigue conectado.',
+    ['comp.err.12'] = 'La competición está llena.',
+    ['comp.err.13'] = 'Hacen falta al menos 2 pilotos.',
+    ['comp.err.14'] = 'El juez no puede ser piloto de la competición.',
   },
 }
 
@@ -2009,6 +2640,833 @@ function M.getJson(path, callback)
     end)
   end)
   if not ok then callback(nil, tostring(err)) end
+end
+
+return M
+end
+
+-- ===== modulo: ui/comp_bracket (src/ui/comp_bracket.lua) =====
+__modules['ui/comp_bracket'] = function()
+-- Cuadro de eliminacion de la competicion: rondas en columnas (con scroll) y, para el juez,
+-- las acciones de la batalla seleccionada (camara, llamar a la salida, salida, ganador, OMT).
+-- Las posiciones se calculan en coordenadas del contenido de la ventana hija, que son las mismas
+-- para ui.setCursor y para ui.draw* (asi el scroll mueve las tarjetas y las lineas a la vez).
+local core = import('core')
+local comp = import('features/competition')
+local spectate = import('features/spectate')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+
+local M = {}
+local data = comp.data
+
+-- Con estas medidas el Top 8 (3 columnas) cabe sin scroll horizontal en la ventana del juez.
+local CARD_W, CARD_H = 160, 50
+local COL_GAP, ROW_GAP = 26, 10
+local HEAD_H = 24
+local THIRD_GAP = 40
+local LINE = rgbm(1, 1, 1, 0.18)
+local SCROLL_FLAGS = (ui.WindowFlags and ui.WindowFlags.HorizontalScrollbar) or 0
+
+function M.roundName(size, round, third)
+  if third then return I18N.get('comp.round_third') end
+  local left = math.floor(size / 2 ^ round)
+  if left == 2 then return I18N.get('comp.round_final') end
+  if left == 4 then return I18N.get('comp.round_semi') end
+  if left == 8 then return I18N.get('comp.round_quarter') end
+  return I18N.get('comp.round_top', left)
+end
+
+-- Pone en camara al primer piloto y fija al segundo como acompanante (si esta en pista).
+function M.watch(a, b)
+  local ia = comp.carIndex(a)
+  if not ia then return core.notify(I18N.get('comp.not_on_track', comp.name(a))) end
+  spectate.data.selected = ia
+  spectate.data.manualCompanion = b and comp.carIndex(b) or nil
+  spectate.start(ia)
+end
+
+-- Boton con el icono del ojo (como el HUD del espectador).
+function M.eyeButton(id, size, disabled)
+  local p = ui.getCursor()
+  local pressed = styledButton('##eye_' .. id, size, false, disabled)
+  if ui.itemHovered() then ui.setTooltip(I18N.get('comp.watch')) end
+  local center = p + size / 2
+  if not T.icon({ 'Eye' }, center, 16, disabled and C.dim or C.text) then
+    ui.setCursor(center - vec2(4, 8))
+    ui.textColored('o', C.text)
+  end
+  return pressed
+end
+
+local function cardCenter(round, slot)
+  local unit = CARD_H + ROW_GAP
+  return vec2(round * (CARD_W + COL_GAP), HEAD_H + (slot + 0.5) * 2 ^ round * unit)
+end
+
+local function drawRow(battle, id, y, x)
+  local e = comp.entrant(id)
+  local color = C.text
+  if battle.winner ~= 0 then color = battle.winner == id and C.accentHi or C.dim end
+  local seed, name
+  if id == 0 then
+    seed, name, color = '', battle.bye and I18N.get('comp.bye') or '—', C.dim
+  else
+    seed = e and e.seed > 0 and tostring(e.seed) or ''
+    name = comp.name(id)
+  end
+  -- Marca de quien lidera la primera pasada (solo mientras no hay ganador).
+  if battle.winner == 0 and id ~= 0 and battle.leader == id and battle.a ~= 0 and battle.b ~= 0 then
+    ui.drawRectFilled(vec2(x + 2, y + 3), vec2(x + 5, y + 19), C.accentHi, 2)
+  end
+  ui.setCursor(vec2(x + 9, y + 3))
+  ui.textColored(seed, C.dim)
+  ui.pushClipRect(vec2(x + 32, y), vec2(x + CARD_W - 8, y + 22), true)
+  ui.setCursor(vec2(x + 32, y + 3))
+  ui.textColored(name, color)
+  ui.popClipRect()
+end
+
+local function drawCard(battle, topLeft, judgeMode)
+  local x, y = topLeft.x, topLeft.y
+  ui.setCursor(topLeft)
+  if styledButton('##battle_' .. battle.id, vec2(CARD_W, CARD_H), data.selectedBattle == battle.id) then
+    data.selectedBattle = battle.id
+  end
+  local called = data.state.calledBattle == battle.id
+  if called then
+    ui.drawRect(topLeft, topLeft + vec2(CARD_W, CARD_H), C.accentHi, 9, nil, 2)
+  end
+  ui.drawLine(vec2(x + 6, y + CARD_H / 2), vec2(x + CARD_W - 6, y + CARD_H / 2), LINE, 1)
+  drawRow(battle, battle.a, y + 2, x)
+  drawRow(battle, battle.b, y + CARD_H / 2 + 1, x)
+  if battle.omt > 0 then
+    local label = I18N.get('comp.omt_badge', battle.omt)
+    ui.setCursor(vec2(x + CARD_W - T.textWidth(label) - 8, y + CARD_H / 2 - 9))
+    ui.textColored(label, C.accentHi)
+  end
+end
+
+-- Cuadro completo en una ventana hija de alto 'height'.
+function M.drawBracket(height, judgeMode)
+  local b = data.state and data.state.bracket
+  if not b then return end
+  local rounds, size = b.rounds, b.size
+  local unit = CARD_H + ROW_GAP
+  local contentW = rounds * (CARD_W + COL_GAP) - COL_GAP + 4
+  local contentH = HEAD_H + size / 2 * unit
+  local finalCenter = cardCenter(rounds - 1, 0)
+  local thirdTop = finalCenter.y + CARD_H / 2 + THIRD_GAP
+  local third
+  for _, battle in ipairs(b.battles) do
+    if battle.third then third = battle end
+  end
+  if third then contentH = math.max(contentH, thirdTop + CARD_H + 6) end
+
+  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
+  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
+  ui.childWindow('cp_comp_bracket', vec2(-0.1, height), false, SCROLL_FLAGS, function()
+    local origin = vec2(8, 6)
+    for r = 0, rounds - 1 do
+      ui.setCursor(origin + vec2(r * (CARD_W + COL_GAP), 0))
+      ui.textColored(string.upper(M.roundName(size, r)), C.accentHi)
+    end
+    -- Lineas primero, para que queden debajo de las tarjetas.
+    for _, battle in ipairs(b.battles) do
+      if not battle.third and battle.round < rounds - 1 then
+        local from = origin + cardCenter(battle.round, battle.slot) + vec2(CARD_W, 0)
+        local to = origin + cardCenter(battle.round + 1, math.floor(battle.slot / 2))
+        local midX = from.x + COL_GAP / 2
+        local color = battle.winner ~= 0 and C.accent or LINE
+        ui.drawLine(from, vec2(midX, from.y), color, 2)
+        ui.drawLine(vec2(midX, from.y), vec2(midX, to.y), color, 2)
+        ui.drawLine(vec2(midX, to.y), to, color, 2)
+      end
+    end
+    for _, battle in ipairs(b.battles) do
+      if not battle.third then
+        drawCard(battle, origin + cardCenter(battle.round, battle.slot) - vec2(0, CARD_H / 2), judgeMode)
+      end
+    end
+    if third then
+      local x = origin.x + (rounds - 1) * (CARD_W + COL_GAP)
+      ui.setCursor(vec2(x, origin.y + thirdTop - 20))
+      ui.textColored(string.upper(M.roundName(size, 0, true)), C.accentHi)
+      drawCard(third, vec2(x, origin.y + thirdTop), judgeMode)
+    end
+    -- Tamano del contenido para el scroll.
+    ui.setCursor(origin + vec2(contentW, contentH))
+    ui.dummy(vec2(1, 1))
+  end)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+end
+
+-- Panel bajo el cuadro con la batalla seleccionada.
+function M.drawBattlePanel(judgeMode)
+  local battle = comp.battle(data.selectedBattle)
+  if not battle then
+    smallText(I18N.get('comp.select_battle'))
+    return
+  end
+  local size = data.state.bracket.size
+  local a, b = battle.a, battle.b
+  sectionTitle(M.roundName(size, battle.round, battle.third) .. '  ·  ' .. comp.name(a) .. '  vs  ' .. comp.name(b), C.accentHi)
+
+  if battle.winner ~= 0 then
+    smallText(battle.bye and I18N.get('comp.bye_pass', comp.name(battle.winner))
+        or I18N.get('comp.battle_won', comp.name(battle.winner)), C.text)
+    return
+  end
+  if a == 0 or b == 0 then
+    smallText(I18N.get('comp.battle_waiting'))
+    return
+  end
+  local chaser = battle.leader == a and b or a
+  smallText(I18N.get('comp.battle_order', comp.name(battle.leader), comp.name(chaser)), C.text)
+  if battle.omt > 0 then smallText(I18N.get('comp.omt_count', battle.omt), C.accentHi) end
+  if not judgeMode then return end
+  if battle.blocked then smallText(I18N.get('comp.third_first'), C.accentHi) end
+
+  local called = data.state.calledBattle == battle.id
+  local gap = 6
+  ui.dummy(vec2(0, 2))
+  local w = (ui.availableSpaceX() - 34 - gap * 2) / 2
+  if M.eyeButton('battle_' .. battle.id, vec2(34, 32)) then M.watch(battle.leader, chaser) end
+  ui.sameLine(0, gap)
+  if styledButton(I18N.get('comp.call') .. '##battle_call', vec2(w, 32), called, battle.blocked) then
+    comp.callBattle(battle.id)
+  end
+  ui.sameLine(0, gap)
+  if styledButton(I18N.get('comp.go') .. '##battle_go', vec2(w, 32), true, not called) then comp.go() end
+
+  local w3 = (ui.availableSpaceX() - gap * 2) / 3
+  if styledButton(I18N.get('comp.wins', comp.name(a)) .. '##win_a', vec2(w3, 34), false, battle.blocked) then
+    comp.winner(battle.id, 0)
+  end
+  ui.sameLine(0, gap)
+  if styledButton(I18N.get('comp.wins', comp.name(b)) .. '##win_b', vec2(w3, 34), false, battle.blocked) then
+    comp.winner(battle.id, 1)
+  end
+  ui.sameLine(0, gap)
+  if styledButton(I18N.get('comp.omt') .. '##omt', vec2(w3, 34), true) then comp.omt(battle.id) end
+end
+
+return M
+end
+
+-- ===== modulo: ui/comp_judge (src/ui/comp_judge.lua) =====
+__modules['ui/comp_judge'] = function()
+-- Ventana flotante de la competicion. Para el juez es el panel de control (se ve aunque el menu
+-- este cerrado, encima de la camara de espectador, a la izquierda para no tapar su HUD); para el
+-- resto es una vista de solo lectura de la clasificacion o el cuadro.
+-- Se abre desde la pestana Competicion o con la tecla configurable (features/competition).
+local core = import('core')
+local comp = import('features/competition')
+local admin = import('features/admin')
+local qualifying = import('ui/comp_qualifying')
+local bracket = import('ui/comp_bracket')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+
+local M = {}
+local data = comp.data
+
+local WIDTH = 620
+local MIN_H = 54
+local PAD = vec2(14, 10)
+
+local function screenSize()
+  local ok, info = pcall(ac.getUI)
+  if ok and info and info.windowSize and info.windowSize.x > 0 then
+    return info.windowSize.x, info.windowSize.y
+  end
+  return 1920, 1080
+end
+
+local PHASE_KEYS = {
+  registration = 'comp.phase_registration',
+  qualifying = 'comp.phase_qualifying',
+  bracket = 'comp.phase_bracket',
+  finished = 'comp.phase_finished',
+}
+
+local function header(judgeMode)
+  local title = (judgeMode and I18N.get('comp.judge_title') or I18N.get('tab.competition'))
+      .. '  ·  ' .. I18N.get(PHASE_KEYS[comp.phase()] or 'comp.phase_none')
+  local y = ui.getCursor().y
+  ui.setCursor(vec2(PAD.x, y + 6))
+  ui.textColored(string.upper(title), C.accentHi)
+  -- Minimizar y cerrar, arriba a la derecha.
+  ui.setCursor(vec2(WIDTH - PAD.x - 2 * 30 - 6, y))
+  if styledButton((data.judgeMin and '+' or '-') .. '##comp_min', vec2(30, 28), false) then
+    data.judgeMin = not data.judgeMin
+  end
+  ui.sameLine(0, 6)
+  if styledButton('x##comp_close', vec2(30, 28), false) then
+    if judgeMode then data.judgeOpen = false else data.viewerOpen = false end
+  end
+  ui.setCursor(vec2(PAD.x, y + 34))
+end
+
+-- Barra fija del juez: quien esta llamado a la salida y el boton de SALIDA (semaforo para todos).
+local function calledBar()
+  local s = data.state
+  local text
+  if s.phase == 'qualifying' and s.calledEntrant ~= 0 then
+    text = comp.name(s.calledEntrant)
+  elseif s.phase == 'bracket' and s.calledBattle ~= 0 then
+    local b = comp.battle(s.calledBattle)
+    if b then
+      local chaser = b.leader == b.a and b.b or b.a
+      text = comp.name(b.leader) .. '  vs  ' .. comp.name(chaser)
+    end
+  end
+  if not text then return end
+  local w = ui.availableSpaceX()
+  ui.pushStyleColor(ui.StyleColor.ChildBg, C.surface)
+  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
+  ui.childWindow('cp_comp_called', vec2(w, 46), false, function()
+    ui.setCursor(vec2(10, 6))
+    ui.pushFont(ui.Font.Small)
+    ui.textColored(I18N.get('comp.on_start'), C.dim)
+    ui.popFont()
+    ui.setCursor(vec2(10, 22))
+    ui.textColored(text, C.accentHi)
+    local counting = data.lights and os.clock() < data.lights.goAt + 1
+    ui.setCursor(vec2(w - 150, 7))
+    if styledButton(I18N.get('comp.go') .. '##bar_go', vec2(140, 32), true, counting) then comp.go() end
+  end)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+  ui.dummy(vec2(0, 4))
+end
+
+local function registration(judgeMode)
+  local s = data.state
+  local list = s.entrants or {}
+  sectionTitle(I18N.get('comp.registered', #list), C.accentHi)
+  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
+  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
+  ui.childWindow('cp_comp_reg', vec2(-0.1, math.max(80, ui.availableSpaceY() - (judgeMode and 120 or 10))), false, function()
+    if #list == 0 then
+      ui.dummy(vec2(0, 6))
+      ui.indent(8)
+      smallText(I18N.get('comp.no_entrants'))
+      ui.unindent(8)
+    end
+    for n, e in ipairs(list) do
+      local y = (n - 1) * 32 + 4
+      ui.setCursor(vec2(10, y + 7))
+      ui.textColored(e.name, e.sessionId < 0 and C.dim or C.text)
+      if judgeMode then
+        ui.setCursor(vec2(ui.windowSize().x - 46, y + 2))
+        if styledButton('x##reg_rm_' .. e.id, vec2(28, 26), false) then comp.remove(e.id) end
+        if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
+      end
+    end
+    ui.setCursor(vec2(0, #list * 32 + 8))
+    ui.dummy(vec2(1, 1))
+  end)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+  if not judgeMode then return end
+
+  -- Quien ha rechazado (solo los que siguen conectados).
+  local names = {}
+  for _, sid in ipairs(s.declined or {}) do
+    for i = 1, ac.getSim().carsCount - 1 do
+      local car = ac.getCar(i)
+      if car and car.isConnected and car.sessionID == sid then names[#names + 1] = ac.getDriverName(i) end
+    end
+  end
+  if #names > 0 then smallText(I18N.get('comp.declined_list', table.concat(names, ', '))) end
+  smallText(I18N.get('comp.registration_hint'))
+  ui.dummy(vec2(0, 4))
+  if styledButton(I18N.get('comp.start_qualifying') .. '##start_q', vec2(-0.1, 36), true, #list < 2) then
+    comp.startQualifying()
+  end
+end
+
+local function finished(judgeMode)
+  local podium = data.state.bracket and data.state.bracket.podium or {}
+  sectionTitle(I18N.get('comp.podium_title'), C.accentHi)
+  for n = 1, 3 do
+    if podium[n] and podium[n] ~= 0 then
+      smallText(string.format('%d.  %s', n, comp.name(podium[n])), n == 1 and C.accentHi or C.text)
+    end
+  end
+  ui.dummy(vec2(0, 4))
+  bracket.drawBracket(math.max(120, ui.availableSpaceY() - (judgeMode and 50 or 6)), false)
+  if judgeMode then
+    ui.dummy(vec2(0, 4))
+    if styledButton(I18N.get('comp.close_competition') .. '##close_comp', vec2(-0.1, 34), true) then comp.close() end
+  end
+end
+
+local function body(judgeMode)
+  local phase = comp.phase()
+  if judgeMode and not admin.data.isAdmin then
+    smallText(I18N.get('comp.judge_need_admin'), C.accentHi)
+    ui.dummy(vec2(0, 4))
+  end
+  if judgeMode then calledBar() end
+  if phase == 'registration' then
+    registration(judgeMode)
+  elseif phase == 'qualifying' then
+    local reserve = judgeMode and 210 or 6
+    qualifying.drawTable(math.max(120, ui.availableSpaceY() - reserve), judgeMode)
+    if judgeMode then qualifying.drawClose() end
+  elseif phase == 'bracket' then
+    bracket.drawBracket(math.max(140, ui.availableSpaceY() - (judgeMode and 170 or 80)), judgeMode)
+    ui.dummy(vec2(0, 4))
+    bracket.drawBattlePanel(judgeMode)
+  elseif phase == 'finished' then
+    finished(judgeMode)
+  end
+end
+
+function M.draw()
+  core.state.typing = false -- lo vuelve a poner un campo de puntos activo (ui/comp_qualifying)
+  local judgeMode = comp.isJudge()
+  local show = (judgeMode and data.judgeOpen) or (not judgeMode and data.viewerOpen)
+  if not show or not comp.exists() then return end
+
+  local _, sh = screenSize()
+  local height = data.judgeMin and MIN_H or math.min(math.max(420, sh - 180), 780)
+  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, PAD)
+  ui.toolWindow('clippingpoint/comp_judge', vec2(24, 90), vec2(WIDTH, height), false, true, function()
+    header(judgeMode)
+    if not data.judgeMin then body(judgeMode) end
+  end)
+  ui.popStyleVar(2)
+  ui.popStyleColor(2)
+end
+
+return M
+end
+
+-- ===== modulo: ui/comp_overlay (src/ui/comp_overlay.lua) =====
+__modules['ui/comp_overlay'] = function()
+-- Ventanas de la competicion que ve cualquier jugador aunque el menu este cerrado:
+-- invitacion (unirse / rechazar), avisos de las decisiones del juez, semaforo de salida y podio.
+local comp = import('features/competition')
+local mapvote = import('features/mapvote')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+
+local M = {}
+local data = comp.data
+
+local LIGHT_OFF = rgbm(0.18, 0.05, 0.05, 1)
+local LIGHT_RED = rgbm(1.00, 0.15, 0.12, 1)
+local LIGHT_GO = rgbm(0.25, 0.95, 0.40, 1)
+local MEDALS = {
+  rgbm(1.00, 0.80, 0.20, 1), -- oro
+  rgbm(0.80, 0.82, 0.86, 1), -- plata
+  rgbm(0.80, 0.50, 0.25, 1), -- bronce
+}
+
+local function screenSize()
+  local ok, info = pcall(ac.getUI)
+  if ok and info and info.windowSize and info.windowSize.x > 0 then
+    return info.windowSize.x, info.windowSize.y
+  end
+  return 1920, 1080
+end
+
+local function window(id, pos, size, border, bg, fn)
+  ui.pushStyleColor(ui.StyleColor.WindowBg, bg or C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, border or C.accent)
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
+  ui.toolWindow(id, pos, size, false, true, fn)
+  ui.popStyleVar(2)
+  ui.popStyleColor(2)
+end
+
+local function centeredText(text, width, y, color, size)
+  if size and ui.dwriteTextAligned then
+    ui.setCursor(vec2(0, y))
+    ui.dwriteTextAligned(text, size, ui.Alignment.Center, ui.Alignment.Center, vec2(width, size * 1.4), false, color)
+    return
+  end
+  ui.setCursor(vec2((width - T.textWidth(text)) / 2, y))
+  ui.textColored(text, color)
+end
+
+-- ------------------------------------------------------------------ invitacion
+local function drawInvite(sw)
+  if not comp.showInvite() then return end
+  local width, height, margin = 370, 150, 32
+  -- Debajo de la votacion de circuito si hay una abierta (misma esquina).
+  local status = mapvote.data.status
+  local top = margin + ((status and status.active) and 200 or 0)
+  window('clippingpoint/comp_invite', vec2(math.max(margin, sw - width - margin), top), vec2(width, height), nil, nil, function()
+    sectionTitle(I18N.get('comp.invite_title'), C.accentHi)
+    smallText(I18N.get('comp.invite_text', comp.judgeName()), C.text)
+    ui.dummy(vec2(0, 6))
+    local w = (ui.availableSpaceX() - 6) / 2
+    if styledButton(I18N.get('comp.join') .. '##invite_join', vec2(w, 34), true) then comp.join() end
+    ui.sameLine(0, 6)
+    if styledButton(I18N.get('comp.decline') .. '##invite_decline', vec2(w, 34), false) then comp.decline() end
+  end)
+end
+
+-- ------------------------------------------------------------------ avisos
+local NOTICE_W, NOTICE_H, NOTICE_GAP = 480, 40, 6
+
+local function drawNotices(sw)
+  local list = data.notices
+  if #list == 0 then return end
+  local height = #list * (NOTICE_H + NOTICE_GAP) - NOTICE_GAP + 20
+  local pos = vec2((sw - NOTICE_W) / 2, 24)
+  ui.pushStyleColor(ui.StyleColor.WindowBg, rgbm(0, 0, 0, 0))
+  ui.pushStyleColor(ui.StyleColor.Border, rgbm(0, 0, 0, 0))
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
+  ui.toolWindow('clippingpoint/comp_notices', pos, vec2(NOTICE_W, height), false, true, function()
+    local now = os.clock()
+    for n, item in ipairs(list) do
+      local y = (n - 1) * (NOTICE_H + NOTICE_GAP)
+      -- Entra y sale con un fundido corto.
+      local left = item.time - (now - item.at)
+      local fade = math.max(0, math.min(1, (now - item.at) / 0.2, left / 0.5))
+      local bg = rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.85) * fade)
+      local border = item.mine and C.accentHi or C.accent
+      ui.drawRectFilled(vec2(0, y), vec2(NOTICE_W, y + NOTICE_H), bg, 10)
+      ui.drawRect(vec2(0, y), vec2(NOTICE_W, y + NOTICE_H), rgbm(border.r, border.g, border.b, border.mult * fade), 10, nil, item.mine and 2 or 1)
+      -- Barra de acento a la izquierda, como las secciones del menu.
+      ui.drawRectFilled(vec2(0, y), vec2(5, y + NOTICE_H), rgbm(border.r, border.g, border.b, fade), 10)
+      local color = item.mine and C.accentHi or C.text
+      ui.pushClipRect(vec2(12, y), vec2(NOTICE_W - 10, y + NOTICE_H), true)
+      ui.setCursor(vec2(16, y + (NOTICE_H - 18) / 2))
+      ui.textColored(item.text, rgbm(color.r, color.g, color.b, fade))
+      ui.popClipRect()
+    end
+  end)
+  ui.popStyleVar(1)
+  ui.popStyleColor(2)
+end
+
+-- ------------------------------------------------------------------ semaforo
+-- 1 s de "preparados" con las luces apagadas, una luz roja por segundo y GO en verde.
+local function drawLights(sw, sh)
+  local l = data.lights
+  if not l then return end
+  local t = os.clock() - l.goAt -- negativo antes del GO
+  if t < -4 then return end
+  local width, height = 360, 150
+  local pos = vec2((sw - width) / 2, sh * 0.22)
+  local go = t >= 0
+  window('clippingpoint/comp_lights', pos, vec2(width, height), go and LIGHT_GO or C.accent, nil, function()
+    local title
+    if go then
+      title = I18N.get('comp.lights_go')
+    elseif t < -3 then
+      title = I18N.get('comp.lights_ready')
+    else
+      title = tostring(math.ceil(-t))
+    end
+    local r, gap = 22, 30
+    local cy = 50
+    local total = 3 * r * 2 + 2 * gap
+    local x0 = (width - total) / 2 + r
+    for n = 1, 3 do
+      local on = go or t >= -3 + (n - 1)
+      local color = go and LIGHT_GO or (on and LIGHT_RED or LIGHT_OFF)
+      ui.drawCircleFilled(vec2(x0 + (n - 1) * (2 * r + gap), cy), r, color, 32)
+    end
+    centeredText(title, width, 92, go and LIGHT_GO or C.text, 30)
+    local who = comp.name(l.a)
+    if l.b ~= 0 then who = who .. '  ·  ' .. comp.name(l.b) end
+    centeredText(who, width, 128, C.dim)
+  end)
+end
+
+-- ------------------------------------------------------------------ podio
+local function drawPodium(sw, sh)
+  if not comp.podiumVisible() then return end
+  local podium = data.state and data.state.bracket and data.state.bracket.podium or {}
+  if #podium == 0 then return end
+  local width, height = 420, 210
+  window('clippingpoint/comp_podium', vec2((sw - width) / 2, sh * 0.18), vec2(width, height), C.accentHi, nil, function()
+    centeredText(I18N.get('comp.podium_title'), width, 8, C.accentHi, 26)
+    for n = 1, 3 do
+      local id = podium[n]
+      if id and id ~= 0 then
+        local y = 56 + (n - 1) * 46
+        ui.drawCircleFilled(vec2(60, y + 16), 15, MEDALS[n], 24)
+        ui.setCursor(vec2(55, y + 7))
+        ui.textColored(tostring(n), rgbm(0.1, 0.1, 0.1, 1))
+        ui.setCursor(vec2(90, y + 4))
+        ui.pushFont(ui.Font.Title)
+        ui.textColored(comp.name(id), comp.isMe(id) and C.accentHi or C.text)
+        ui.popFont()
+      end
+    end
+  end)
+end
+
+function M.draw()
+  local sw, sh = screenSize()
+  drawInvite(sw)
+  drawLights(sw, sh)
+  drawPodium(sw, sh)
+  drawNotices(sw)
+end
+
+return M
+end
+
+-- ===== modulo: ui/comp_qualifying (src/ui/comp_qualifying.lua) =====
+__modules['ui/comp_qualifying'] = function()
+-- Tabla de la clasificacion: posicion, piloto, las dos pasadas y la mejor. El juez ademas puede
+-- escribir los puntos, desempatar (flecha), poner al piloto en camara, llamarlo a la salida,
+-- quitarlo y cerrar la clasificacion eligiendo el cuadro.
+local core = import('core')
+local comp = import('features/competition')
+local bracket = import('ui/comp_bracket')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+
+local M = {}
+local data = comp.data
+
+local ROW_H = 32
+local GAP = 6
+local INPUT_W = 60
+local DECIMAL = (ui.InputTextFlags and ui.InputTextFlags.CharsDecimal) or 0
+
+local function itemActive()
+  local ok, v = pcall(ui.itemActive)
+  return ok and v == true
+end
+
+-- Envia una pasada si el valor escrito es valido y distinto del que ya tiene el servidor.
+-- Enter y salir del campo pueden enviar lo mismo dos veces antes de que llegue el estado: se ignora
+-- el mismo valor repetido en 3 s.
+local lastSent = {}
+local function commit(e, run, text)
+  local key = e.id .. '_' .. run
+  local current = run == 1 and e.q1 or e.q2
+  local v = comp.parseScore(text)
+  if v == nil then
+    return core.notify(I18N.get('comp.score_invalid'))
+  end
+  if v == false then v = -1 end
+  if v == current then return end
+  local last = lastSent[key]
+  if last and last.v == v and os.clock() - last.at < 3 then return end
+  lastSent[key] = { v = v, at = os.clock() }
+  comp.score(e.id, run, v >= 0 and v or false)
+end
+
+local function scoreInput(e, run)
+  local key = e.id .. '_' .. run
+  local current = run == 1 and e.q1 or e.q2
+  -- El campo se rellena con lo que dice el servidor solo cuando ese valor cambia (y no se esta
+  -- editando): asi se puede escribir aunque CSP no diga si el campo esta activo.
+  if data.synced[key] ~= current and data.activeInput ~= key then
+    data.inputs[key] = current >= 0 and string.format('%.1f', current / 10) or ''
+    data.synced[key] = current
+  end
+  ui.setNextItemWidth(INPUT_W)
+  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surface)
+  ui.pushStyleVar(ui.StyleVar.FrameRounding, 7)
+  local text, _, enter = ui.inputText('##score_' .. key, data.inputs[key], DECIMAL)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+  local active = itemActive()
+  data.inputs[key] = text
+  if active then
+    -- Mientras se escribe, la tecla del menu no lo abre ni lo cierra (puede ser un numero).
+    core.state.typing = true
+    if enter then commit(e, run, text) end
+    data.activeInput = key
+  elseif data.activeInput == key then
+    -- Al salir del campo (clic fuera o Tab) se envia lo escrito.
+    data.activeInput = nil
+    commit(e, run, text)
+  end
+end
+
+local function cell(x, y, text, color)
+  ui.setCursor(vec2(x, y + 7))
+  ui.textColored(text, color or C.text)
+end
+
+-- Columnas (x) segun haya o no controles del juez.
+local function columns(judgeMode, width)
+  local c = { pos = 4, name = 34 }
+  if judgeMode then
+    c.nameW = math.max(90, width - 34 - (INPUT_W + GAP) * 2 - 50 - (26 + 34 + 78 + 26 + GAP * 4) - 18)
+    c.q1 = c.name + c.nameW + GAP
+    c.q2 = c.q1 + INPUT_W + GAP
+    c.best = c.q2 + INPUT_W + GAP
+    c.up = c.best + 50
+    c.eye = c.up + 26 + GAP
+    c.call = c.eye + 34 + GAP
+    c.remove = c.call + 78 + GAP
+  else
+    c.nameW = math.max(90, width - 34 - 3 * 64 - 18)
+    c.q1 = c.name + c.nameW + GAP
+    c.q2 = c.q1 + 64
+    c.best = c.q2 + 64
+  end
+  return c
+end
+
+function M.drawTable(height, judgeMode)
+  local s = data.state
+  local list = s and s.entrants or {}
+  local width = ui.availableSpaceX()
+  local c = columns(judgeMode, width)
+  local qualifying = s and s.phase == 'qualifying'
+
+  -- Cabecera
+  local y0 = ui.getCursor().y
+  local x0 = ui.getCursor().x
+  ui.pushFont(ui.Font.Small)
+  cell(x0 + c.pos, y0 - 6, '#', C.dim)
+  cell(x0 + c.name, y0 - 6, I18N.get('comp.col_driver'), C.dim)
+  cell(x0 + c.q1, y0 - 6, I18N.get('comp.col_run', 1), C.dim)
+  cell(x0 + c.q2, y0 - 6, I18N.get('comp.col_run', 2), C.dim)
+  cell(x0 + c.best, y0 - 6, I18N.get('comp.col_best'), C.dim)
+  ui.popFont()
+  ui.setCursor(vec2(x0, y0 + 20))
+
+  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
+  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
+  ui.childWindow('cp_comp_qualy', vec2(-0.1, height - 20), false, function()
+    if #list == 0 then
+      ui.dummy(vec2(0, 6))
+      ui.indent(8)
+      smallText(I18N.get('comp.no_entrants'))
+      ui.unindent(8)
+      return
+    end
+    for n, e in ipairs(list) do
+      local y = (n - 1) * ROW_H + 4
+      local mine = comp.isMe(e.id)
+      local called = s.calledEntrant == e.id
+      if called or mine then
+        ui.drawRectFilled(vec2(0, y), vec2(width, y + ROW_H - 2), called and C.accent or C.surface, 7)
+      end
+      cell(c.pos, y, tostring(e.rank), C.dim)
+      ui.pushClipRect(vec2(c.name, y), vec2(c.name + c.nameW, y + ROW_H), true)
+      local nameColor = e.tied and C.accentHi or (e.sessionId < 0 and C.dim or C.text)
+      cell(c.name, y, e.name .. (e.sessionId < 0 and ('  ' .. I18N.get('comp.offline')) or ''), nameColor)
+      ui.popClipRect()
+      if judgeMode and qualifying then
+        ui.setCursor(vec2(c.q1, y + 2))
+        scoreInput(e, 1)
+        ui.setCursor(vec2(c.q2, y + 2))
+        scoreInput(e, 2)
+      else
+        cell(c.q1, y, comp.formatScore(e.q1))
+        cell(c.q2, y, comp.formatScore(e.q2))
+      end
+      cell(c.best, y, comp.formatScore(e.best), C.accentHi)
+
+      if judgeMode and qualifying then
+        if e.canMoveUp then
+          ui.setCursor(vec2(c.up, y + 2))
+          if styledButton('^##up_' .. e.id, vec2(26, ROW_H - 6), true) then comp.tieUp(e.id) end
+          if ui.itemHovered() then ui.setTooltip(I18N.get('comp.tie_up')) end
+        end
+        ui.setCursor(vec2(c.eye, y + 2))
+        if bracket.eyeButton('q_' .. e.id, vec2(34, ROW_H - 6), e.sessionId < 0) then bracket.watch(e.id) end
+        ui.setCursor(vec2(c.call, y + 2))
+        if styledButton(I18N.get('comp.call') .. '##call_' .. e.id, vec2(78, ROW_H - 6), called) then
+          comp.call(e.id)
+        end
+        ui.setCursor(vec2(c.remove, y + 2))
+        if styledButton('x##rm_' .. e.id, vec2(26, ROW_H - 6), false) then comp.remove(e.id) end
+        if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
+      end
+    end
+    ui.setCursor(vec2(0, #list * ROW_H + 8))
+    ui.dummy(vec2(1, 1))
+  end)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+end
+
+-- ------------------------------------------------------------------ cerrar clasificacion
+local function nextPow2(n)
+  local p = 1
+  while p < n do p = p * 2 end
+  return p
+end
+
+local function sizesFor(count, byes)
+  if byes then
+    local size = nextPow2(count)
+    return size <= 32 and { size } or {}
+  end
+  local out = {}
+  for _, size in ipairs({ 2, 4, 8, 16, 32 }) do
+    if size <= count then out[#out + 1] = size end
+  end
+  return out
+end
+
+function M.drawClose()
+  local s = data.state
+  local list = s.entrants or {}
+  local missing, tied = 0, false
+  for _, e in ipairs(list) do
+    if e.q1 < 0 or e.q2 < 0 then missing = missing + 1 end
+    if e.tied then tied = true end
+  end
+
+  sectionTitle(I18N.get('comp.close_title'), C.accentHi)
+  local w = (ui.availableSpaceX() - GAP) / 2
+  if styledButton(I18N.get('comp.mode_top') .. '##mode_top', vec2(w, 28), not data.bracketByes) then
+    data.bracketByes, data.bracketSize = false, nil
+  end
+  ui.sameLine(0, GAP)
+  if styledButton(I18N.get('comp.mode_byes') .. '##mode_byes', vec2(w, 28), data.bracketByes) then
+    data.bracketByes, data.bracketSize = true, nil
+  end
+
+  local sizes = sizesFor(#list, data.bracketByes)
+  local valid = false
+  for _, size in ipairs(sizes) do
+    if size == data.bracketSize then valid = true end
+  end
+  if not valid then data.bracketSize = sizes[#sizes] end -- por defecto el mayor posible
+
+  if #sizes > 0 then
+    local bw = math.min(80, (ui.availableSpaceX() - GAP * (#sizes - 1)) / #sizes)
+    for n, size in ipairs(sizes) do
+      if n > 1 then ui.sameLine(0, GAP) end
+      if styledButton(I18N.get('comp.top_n', size) .. '##size_' .. size, vec2(bw, 26), data.bracketSize == size) then
+        data.bracketSize = size
+      end
+    end
+  end
+  if data.bracketByes and data.bracketSize then
+    local byes = data.bracketSize - #list
+    smallText(I18N.get('comp.byes_hint', byes))
+  elseif data.bracketSize and data.bracketSize < #list then
+    smallText(I18N.get('comp.top_hint', #list - data.bracketSize))
+  end
+  if missing > 0 then smallText(I18N.get('comp.missing_scores', missing), C.accentHi) end
+  if tied then smallText(I18N.get('comp.tied_hint'), C.accentHi) end
+
+  ui.dummy(vec2(0, 2))
+  local label = data.bracketSize and I18N.get('comp.close_qualifying', data.bracketSize) or I18N.get('comp.close_qualifying_none')
+  if styledButton(label .. '##close_q', vec2(-0.1, 34), true, missing > 0 or not data.bracketSize) then
+    comp.closeQualifying(data.bracketSize, data.bracketByes)
+  end
 end
 
 return M
@@ -2139,6 +3597,9 @@ local TABS = {
     icon = { 'Crosshair', 'Target', 'Pin', 'Location' } },
   { id = 'spectate', label = 'tab.spectate', height = 760, draw = import('ui/tabs/spectate'),
     icon = { 'Eye', 'Binoculars', 'Search' } },
+  -- Competicion de drift: la crean los admins (juez); el resto se une y la sigue.
+  { id = 'competition', label = 'tab.competition', height = 760, draw = import('ui/tabs/competition'),
+    icon = { 'Trophy', 'Cup', 'Award', 'Medal', 'Flag' } },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
     icon = { 'Shield', 'Key', 'Lock', 'Hammer' },
     visible = function()
@@ -2915,6 +4376,160 @@ return function()
   if styledButton(applyLabel .. '##car_apply', vec2(-0.1, 38), true, not canApply) then
     carFeat.changeCar(state.carID)
   end
+end
+end
+
+-- ===== modulo: ui/tabs/competition (src/ui/tabs/competition.lua) =====
+__modules['ui/tabs/competition'] = function()
+-- Pestana: competicion de drift. Los administradores la crean (y pasan a ser el juez); el resto se
+-- une o la rechaza y sigue la clasificacion y el cuadro. El control del juez esta en la ventana
+-- flotante (ui/comp_judge), que se ve tambien con el menu cerrado y sobre la camara de espectador.
+local comp = import('features/competition')
+local admin = import('features/admin')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+
+local data = comp.data
+
+local PHASE_KEYS = {
+  registration = 'comp.phase_registration',
+  qualifying = 'comp.phase_qualifying',
+  bracket = 'comp.phase_bracket',
+  finished = 'comp.phase_finished',
+}
+
+local function keySection()
+  sectionTitle(I18N.get('comp.key_title'), C.accentHi)
+  smallText(I18N.get('comp.key_hint'))
+  ui.dummy(vec2(0, 4))
+  data.judgeButton:control(vec2(ui.availableSpaceX(), 30))
+  ui.dummy(vec2(0, 2))
+  if data.judgeButton:configured() then
+    smallText(I18N.get('teleport.assigned', tostring(data.judgeButton:boundTo())), C.accentHi)
+  else
+    smallText(I18N.get('teleport.unassigned'))
+  end
+end
+
+local function judgeControls()
+  if not admin.data.isAdmin then
+    smallText(I18N.get('comp.judge_need_admin'), C.accentHi)
+    ui.dummy(vec2(0, 4))
+  end
+  local open = data.judgeOpen and not data.judgeMin
+  if styledButton((open and I18N.get('comp.hide_panel') or I18N.get('comp.open_panel')) .. '##judge_panel',
+      vec2(-0.1, 36), true) then
+    data.judgeOpen, data.judgeMin = not open, false
+  end
+  ui.dummy(vec2(0, 2))
+  if comp.phase() ~= 'finished' then
+    local label = data.confirmCancel and I18N.get('comp.confirm_cancel') or I18N.get('comp.cancel')
+    if styledButton(label .. '##comp_cancel', vec2(-0.1, 30), data.confirmCancel) then comp.cancel() end
+  end
+end
+
+local function playerControls()
+  local phase = comp.phase()
+  local me = comp.myEntrant()
+  if phase == 'registration' then
+    if me then
+      smallText(I18N.get('comp.you_joined'), C.accentHi)
+      ui.dummy(vec2(0, 2))
+      if styledButton(I18N.get('comp.leave') .. '##comp_leave', vec2(-0.1, 32), false) then comp.decline() end
+    else
+      if comp.declinedByMe() then smallText(I18N.get('comp.you_declined')) end
+      ui.dummy(vec2(0, 2))
+      if styledButton(I18N.get('comp.join') .. '##comp_join', vec2(-0.1, 36), true) then comp.join() end
+    end
+  elseif me then
+    smallText(I18N.get('comp.your_rank', me.rank, comp.formatScore(me.best)), C.accentHi)
+  elseif phase ~= 'finished' then
+    smallText(I18N.get('comp.spectator'))
+  end
+
+  -- Admin sin juez conectado: puede quedarse con la competicion para que no se pierda.
+  if admin.data.isAdmin and not comp.judgeOnline() and not me and phase ~= 'finished' then
+    ui.dummy(vec2(0, 4))
+    smallText(I18N.get('comp.judge_offline'), C.accentHi)
+    if styledButton(I18N.get('comp.take_over') .. '##comp_take', vec2(-0.1, 32), true) then comp.takeOver() end
+  end
+
+  if phase ~= 'registration' then
+    ui.dummy(vec2(0, 4))
+    local label = data.viewerOpen and I18N.get('comp.hide_view') or I18N.get('comp.open_view')
+    if styledButton(label .. '##comp_view', vec2(-0.1, 32), false) then data.viewerOpen = not data.viewerOpen end
+  end
+end
+
+-- Lista compacta de la clasificacion (o de los inscritos) dentro de la pestana.
+local function standings()
+  local s = data.state
+  local list = s.entrants or {}
+  sectionTitle(s.phase == 'registration' and I18N.get('comp.registered', #list) or I18N.get('comp.standings'), C.accentHi)
+  if #list == 0 then
+    smallText(I18N.get('comp.no_entrants'))
+    return
+  end
+  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
+  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
+  ui.childWindow('cp_comp_tab_list', vec2(-0.1, math.max(64, ui.availableSpaceY() - 8)), false, function()
+    local width = ui.availableSpaceX()
+    for n, e in ipairs(list) do
+      local y = (n - 1) * 26 + 4
+      if comp.isMe(e.id) then ui.drawRectFilled(vec2(0, y), vec2(width, y + 24), C.surface, 6) end
+      ui.setCursor(vec2(8, y + 4))
+      if s.phase == 'registration' then
+        ui.textColored(e.name, C.text)
+      else
+        ui.textColored(string.format('%2d.  %s', e.rank, e.name), C.text)
+        local scores = string.format('%s  /  %s', comp.formatScore(e.q1), comp.formatScore(e.q2))
+        ui.setCursor(vec2(width - T.textWidth(scores) - 10, y + 4))
+        ui.textColored(scores, C.dim)
+      end
+    end
+    ui.setCursor(vec2(0, #list * 26 + 8))
+    ui.dummy(vec2(1, 1))
+  end)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+end
+
+return function()
+  sectionTitle(I18N.get('tab.competition'), C.accentHi)
+
+  if data.stateError and not data.state then
+    smallText(I18N.get('plugin.connection_warning'))
+    ui.dummy(vec2(0, 4))
+    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then comp.retry() end
+    return
+  end
+  if not data.state then
+    smallText(I18N.get('common.loading'))
+    return
+  end
+
+  if not comp.exists() then
+    smallText(I18N.get('comp.none'))
+    if admin.data.isAdmin then
+      ui.dummy(vec2(0, 4))
+      smallText(I18N.get('comp.create_hint'))
+      ui.dummy(vec2(0, 4))
+      if styledButton(I18N.get('comp.create') .. '##comp_create', vec2(-0.1, 38), true) then comp.create() end
+      keySection()
+    end
+    return
+  end
+
+  smallText(I18N.get('comp.status', I18N.get(PHASE_KEYS[comp.phase()] or 'comp.phase_none'), comp.judgeName()), C.text)
+  ui.dummy(vec2(0, 4))
+  if comp.isJudge() then
+    judgeControls()
+    keySection()
+  else
+    playerControls()
+  end
+  standings()
 end
 end
 
@@ -3764,11 +5379,14 @@ local admin = import('features/admin')
 local layouts = import('features/layouts')
 local ghost = import('features/ghost')
 local spectate = import('features/spectate')
+local competition = import('features/competition')
 local menu = import('ui/menu')
 local voteWindow = import('ui/vote_window')
 local ghostHud = import('ui/ghost_hud')
 local ghostConfirm = import('ui/ghost_confirm')
 local spectateHud = import('ui/spectate_hud')
+local compJudge = import('ui/comp_judge')
+local compOverlay = import('ui/comp_overlay')
 
 function script.update(dt)
   local sim = ac.getSim()
@@ -3789,6 +5407,7 @@ function script.update(dt)
   layouts.update(dt, core.state.open and core.state.tab == 'layouts')
   ghost.update(dt, core.state.open and core.state.tab == 'ghost')
   spectate.update(dt)
+  competition.update(dt)
 end
 
 function script.drawUI(dt)
@@ -3803,7 +5422,8 @@ function script.drawUI(dt)
     end
   elseif waitingForToggleKey then
     core.state.awaitingToggleKey = false
-  elseif ui.keyboardButtonPressed(core.toggleKeyIndex(), false) then
+  elseif not core.keyboardCaptured() and ui.keyboardButtonPressed(core.toggleKeyIndex(), false) then
+    -- Escribiendo en el menu o en el chat la tecla no abre ni cierra el menu.
     core.state.open = not core.state.open
   end
   if core.state.open then menu.drawWindow() end
@@ -3811,6 +5431,8 @@ function script.drawUI(dt)
   ghostHud.draw()
   ghostConfirm.draw()
   spectateHud.draw()
+  compJudge.draw()
+  compOverlay.draw()
 end
 end
 import('__main')

@@ -168,7 +168,7 @@ end
 -- tabActive: la pestana Fantasma esta abierta (decide que se consulta).
 function M.update(dt, tabActive)
   -- Con una grabacion pendiente la tecla no hace nada: hay que guardarla o descartarla antes.
-  if ghost.recButton:pressed() and admin.data.isAdmin and not ghost.pending then
+  if ghost.recButton:pressed() and admin.data.isAdmin and not ghost.pending and not core.keyboardCaptured() then
     if ghost.recording then M.stopRecording() else M.startRecording() end
   end
 

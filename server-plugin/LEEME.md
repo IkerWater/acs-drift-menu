@@ -52,6 +52,12 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   (`[{"id","name","car","author","durationMs","created","active"}]`).
 - `GET /ghost/status`: `recording`, `recordingSeconds`, `pending`, `pendingSeconds`, `active` y `ghost`
   (`id`, `name`, `author`, `car`, `durationMs`, `slot`) si hay uno cargado.
+- `GET /comp/state`: estado de la competición de drift. `id`, `version`, `phase` (`none`, `registration`,
+  `qualifying`, `bracket`, `finished`), `judges[{name,sessionId}]`, `entrants[{id,name,sessionId,q1,q2,best,rank,
+  seed,tied,canMoveUp}]` (ya ordenados por la clasificación), `declined` (sessionIds), `calledEntrant`,
+  `calledBattle` y `bracket` (`size`, `rounds`, `byes`, `battles[{id,round,slot,third,a,b,leader,winner,bye,omt,
+  ready,blocked}]`, `podium`) o null. Sin null dentro de listas: los inscritos empiezan en 1 y 0 es "nadie",
+  las puntuaciones van ×10 (0–1000) y -1 es "sin puntuar", `sessionId` -1 es "desconectado".
 
 ## Eventos online (para menús Lua)
 - `ACP_MapVoteAction` (cliente → servidor): `action` 1 proponer, 2 a favor, 3 en contra; `id` del circuito.
@@ -71,6 +77,21 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   (grados + 32768, uint16). Solo se aceptan del coche que se está grabando.
 - `ACP_GhostTelem` (servidor → todos, ~15 Hz mientras el fantasma está en pista y solo si la pasada tiene
   pedales): `slot` (SessionId del fantasma), `gas`, `brake`, `clutch`, `handbrake` (0-255) y `steer`.
+
+- `ACP_CompAction` (cliente → servidor): `action`, `extra`, `target`, `value` (en ese orden, alfabético).
+  `action` 1 crear (admin), 2 unirse, 3 rechazar o salir, 4 quitar `target`, 5 empezar clasificación, 6 llamar
+  a la salida a `target`, 7 puntuar `target` (`extra` = pasada 1/2, `value` = puntos ×10, 65535 borra), 8 dar
+  la salida a los llamados, 9 subir `target` en un empate, 10 cerrar clasificación (`value` = tamaño del cuadro,
+  `extra` 1 = byes), 11 llamar a la batalla `target`, 12 ganador de la batalla `target` (`extra` 0 = A, 1 = B),
+  13 OMT de la batalla `target`, 14 cancelar, 15 cerrar la competición terminada, 16 tomar el control (admin, solo
+  si ningún juez está conectado). Del 4 al 15 solo el juez (`IsAdministrator` y GUID en la lista de jueces).
+- `ACP_CompNotice` (servidor → todos; el 12 solo a quien hizo la acción): `a`, `b`, `kind`, `value`. `kind` 1
+  invitación, 2 empieza la clasificación, 3 `a` llamado a la salida, 4 salida (`a`, `b` salen; `value` = ms hasta
+  el GO), 5 nota (`a`, `b` = pasada, `value` ×10), 6 cuadro listo, 7 batalla a la salida (`a` lidera, `b`
+  persigue), 8 `a` gana a `b`, 9 OMT (`value` = número de OMT), 10 podio, 11 cancelada, 12 error (`value` =
+  código: 1 no admin, 2 no juez, 3 fase, 4 no existe, 5 valor no válido, 6 ya hay una, 7 no está lista, 8 antes
+  el 3.er puesto, 9 faltan notas, 10 tamaño de cuadro, 11 juez conectado, 12 llena, 13 pocos pilotos, 14 el juez
+  no puede correr), 13 `a` se ha unido, 14 `a` ha salido, 15 cambio de juez, 16 desempate del juez (`a` por delante de `b`).
 
 ## Notas
 - Compilado contra AssettoServer v0.0.55-pre45. Si actualizas AssettoServer, hay que recompilarlo.
@@ -121,6 +142,29 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   el reinicio no llega a hacerse.
 
 ## Cambios
+
+### 2026-12-17: competición de drift con juez
+- Archivos nuevos: `CompetitionLogic.cs` (ranking, sembrado, byes y avance del cuadro; no depende de
+  AssettoServer), `CompetitionService.cs` (estado, acciones y avisos) y `CompetitionController.cs`
+  (`GET /comp/state`). Eventos nuevos `ACP_CompAction` y `ACP_CompNotice` (ver arriba).
+- Un administrador crea la competición y es el juez (la lista de jueces ya admite varios, de momento solo se usa
+  uno). Los pilotos se identifican por GUID: si se desconectan conservan sus notas. Si el juez se va, la
+  competición sigue y otro admin puede tomar el control.
+- Cuadro: sembrado estándar (1v32, 16v17, 8v25…; el 1 arriba y el 2 en la mitad contraria). Top N (el resto
+  queda fuera) o byes (siguiente potencia de 2; los mejores pasan directos y los byes se resuelven solos). El
+  mejor clasificado lidera la 1.ª pasada. La batalla por el 3.er puesto se crea al resolverse las semifinales y
+  tiene que decidirse antes que la final; si una semifinal fue un bye, el otro perdedor es 3.º directamente.
+- La salida es un semáforo en los menús: el servidor manda `value` = 4000 ms y cada cliente lo adelanta medio
+  ping (si CSP lo da).
+- Vive en memoria. Mientras está en marcha no se puede votar circuito ni cambiar de circuito o preset
+  (`AcsDriftServerPlugin.BlockedByCompetition`), porque el reinicio la borraría; y no se puede crear con una
+  votación o un cambio pendiente (`ChangePending`, vía `Lazy<AcsDriftServerPlugin>` para no crear un ciclo).
+- Un juez que se reconecta tiene que volver a hacer `/admin`; mientras no lo hace cuenta como ausente y otro
+  admin puede tomar el control. El menú le avisa.
+- `AcsDriftServerPlugin` recibe `CompetitionService` en el constructor; el resto del código existente no cambia.
+- **Sin compilar ni probar todavía.** La lógica del cuadro se comprobó aparte (réplica en Python: sembrado de 2
+  a 32, byes con 3, 5, 6 y 12 pilotos, podio). Pendiente de validar: que los eventos llegan (campos en el mismo
+  orden en C# y Lua) y que `CSPClientMessageTypeManager` se resuelve con los `using` de `GhostService`.
 
 ### 2026-12-15: pedales del fantasma para la vista de espectador
 - Los paquetes de posición de AC no llevan freno, embrague ni freno de mano. Mientras se graba, el menú del

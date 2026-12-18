@@ -8,11 +8,14 @@ local admin = import('features/admin')
 local layouts = import('features/layouts')
 local ghost = import('features/ghost')
 local spectate = import('features/spectate')
+local competition = import('features/competition')
 local menu = import('ui/menu')
 local voteWindow = import('ui/vote_window')
 local ghostHud = import('ui/ghost_hud')
 local ghostConfirm = import('ui/ghost_confirm')
 local spectateHud = import('ui/spectate_hud')
+local compJudge = import('ui/comp_judge')
+local compOverlay = import('ui/comp_overlay')
 
 function script.update(dt)
   local sim = ac.getSim()
@@ -33,6 +36,7 @@ function script.update(dt)
   layouts.update(dt, core.state.open and core.state.tab == 'layouts')
   ghost.update(dt, core.state.open and core.state.tab == 'ghost')
   spectate.update(dt)
+  competition.update(dt)
 end
 
 function script.drawUI(dt)
@@ -47,7 +51,8 @@ function script.drawUI(dt)
     end
   elseif waitingForToggleKey then
     core.state.awaitingToggleKey = false
-  elseif ui.keyboardButtonPressed(core.toggleKeyIndex(), false) then
+  elseif not core.keyboardCaptured() and ui.keyboardButtonPressed(core.toggleKeyIndex(), false) then
+    -- Escribiendo en el menu o en el chat la tecla no abre ni cierra el menu.
     core.state.open = not core.state.open
   end
   if core.state.open then menu.drawWindow() end
@@ -55,4 +60,6 @@ function script.drawUI(dt)
   ghostHud.draw()
   ghostConfirm.draw()
   spectateHud.draw()
+  compJudge.draw()
+  compOverlay.draw()
 end

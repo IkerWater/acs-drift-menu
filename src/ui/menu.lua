@@ -25,6 +25,9 @@ local TABS = {
     icon = { 'Crosshair', 'Target', 'Pin', 'Location' } },
   { id = 'spectate', label = 'tab.spectate', height = 760, draw = import('ui/tabs/spectate'),
     icon = { 'Eye', 'Binoculars', 'Search' } },
+  -- Competicion de drift: la crean los admins (juez); el resto se une y la sigue.
+  { id = 'competition', label = 'tab.competition', height = 760, draw = import('ui/tabs/competition'),
+    icon = { 'Trophy', 'Cup', 'Award', 'Medal', 'Flag' } },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
     icon = { 'Shield', 'Key', 'Lock', 'Hammer' },
     visible = function()

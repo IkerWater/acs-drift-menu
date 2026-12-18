@@ -39,6 +39,17 @@ servidor muestran un aviso de conexión.
   de mano solo están en las pasadas grabadas con el menú y el plugin del servidor
   actualizados; en las antiguas salen sin datos. Entre pasadas la cámara espera en su sitio
   hasta que vuelve a salir.
+- **Competición de drift (juez):** un administrador abre una competición desde la pestaña
+  Competición y pasa a ser el juez. Todos reciben una invitación en pantalla para unirse o
+  rechazarla. El juez dirige todo desde un panel flotante, que se ve también con el menú
+  cerrado y encima de la cámara de espectador: cierra la inscripción y, en la clasificación,
+  llama a cada piloto a la salida, da una salida con semáforo sincronizado y pone la nota
+  (0-100) de cada una de las dos pasadas. Manda la mejor pasada; si hay empate, la segunda, y
+  si sigue el empate lo decide el juez. Al cerrar la clasificación se genera el cuadro (Top N o
+  con byes para los mejores), con emparejamientos 1.º contra último y el 1 y el 2 en mitades
+  opuestas. En cada batalla el mejor clasificado lidera la primera pasada; el juez elige
+  ganador u OMT, y el cuadro avanza solo. Hay batalla por el 3.er puesto y podio final. Todas
+  las decisiones salen en pantalla para todos los jugadores.
 - **Administración:** las opciones de admin solo aparecen para los administradores
   reconocidos, y permiten cambiar de preset del servidor con aviso previo a todos los
   jugadores.

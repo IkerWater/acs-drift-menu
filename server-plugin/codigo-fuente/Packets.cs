@@ -118,3 +118,39 @@ public class GhostTelemPacket : OnlineEvent<GhostTelemPacket>
     [OnlineEventField(Name = "steer")]
     public ushort Steer;
 }
+
+/// <summary>Cliente → servidor: acción de la competición de drift (ver CompetitionService para la lista).
+/// Campos en orden alfabético, igual que en el menú (features/competition.lua).</summary>
+[OnlineEvent(Key = "ACP_CompAction")]
+public class CompActionPacket : OnlineEvent<CompActionPacket>
+{
+    [OnlineEventField(Name = "action")]
+    public byte Action;
+
+    [OnlineEventField(Name = "extra")]
+    public byte Extra;
+
+    [OnlineEventField(Name = "target")]
+    public byte Target;
+
+    [OnlineEventField(Name = "value")]
+    public ushort Value;
+}
+
+/// <summary>Servidor → clientes: aviso de la competición para mostrarlo en pantalla. Los nombres no viajan:
+/// el menú los saca de GET /comp/state. a y b son ids de inscrito (0 = nadie).</summary>
+[OnlineEvent(Key = "ACP_CompNotice")]
+public class CompNoticePacket : OnlineEvent<CompNoticePacket>
+{
+    [OnlineEventField(Name = "a")]
+    public byte A;
+
+    [OnlineEventField(Name = "b")]
+    public byte B;
+
+    [OnlineEventField(Name = "kind")]
+    public byte Kind;
+
+    [OnlineEventField(Name = "value")]
+    public ushort Value;
+}

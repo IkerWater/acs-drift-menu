@@ -19,5 +19,7 @@ public class AcsDriftServerModule : AssettoServerModule<MapVoteConfiguration>
         // Fantasma: una sola instancia; el filtro reserva su plaza para que nadie entre en ella
         builder.RegisterType<GhostService>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<GhostSlotFilter>().As<IOpenSlotFilter>();
+        // Competición de drift (juez): servicio alojado para que registre su evento al arrancar
+        builder.RegisterType<CompetitionService>().AsSelf().As<IHostedService>().SingleInstance();
     }
 }
