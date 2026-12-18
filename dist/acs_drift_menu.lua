@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-18 11:52).
+-- GENERADO EL (2026-12-18 11:57).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -1979,7 +1979,7 @@ local strings = {
     ['tab.teleport'] = 'TP',
     ['tab.settings'] = 'Settings',
     ['tab.admin'] = 'Admin',
-    ['menu.footer'] = '[%s] to open/close | ClippingPoint by Water',
+    ['menu.footer'] = '[%s] to open/close | ClippingPoint Menu by Water',
     ['car.title'] = 'Car',
     ['car.loading'] = 'Loading available cars...',
     ['car.server_error'] = 'Could not reach the server.',
@@ -2288,7 +2288,7 @@ local strings = {
     ['tab.teleport'] = 'TP',
     ['tab.settings'] = 'Ajustes',
     ['tab.admin'] = 'Admin',
-    ['menu.footer'] = '[%s] para abrir/cerrar | ClippingPoint by Water',
+    ['menu.footer'] = '[%s] para abrir/cerrar | ClippingPoint Menu by Water',
     ['car.title'] = 'Coche',
     ['car.loading'] = 'Consultando coches disponibles...',
     ['car.server_error'] = 'No se pudo consultar el servidor.',
