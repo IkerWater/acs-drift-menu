@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-17 17:29).
+-- GENERADO EL (2026-12-18 11:41).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -2859,8 +2859,8 @@ end
 -- ===== modulo: ui/comp_judge (src/ui/comp_judge.lua) =====
 __modules['ui/comp_judge'] = function()
 -- Ventana flotante de la competicion. Para el juez es el panel de control (se ve aunque el menu
--- este cerrado, encima de la camara de espectador, a la izquierda para no tapar su HUD); para el
--- resto es una vista de solo lectura de la clasificacion o el cuadro.
+-- este cerrado, encima de la camara de espectador; por defecto a la izquierda y se puede arrastrar
+-- por la cabecera); para el resto es una vista de solo lectura de la clasificacion o el cuadro.
 -- Se abre desde la pestana Competicion o con la tecla configurable (features/competition).
 local core = import('core')
 local comp = import('features/competition')
@@ -2877,6 +2877,17 @@ local data = comp.data
 local WIDTH = 620
 local MIN_H = 54
 local PAD = vec2(14, 10)
+local HEADER_H = 40      -- zona de arrastre (la cabecera, sin los botones de la derecha)
+local BUTTONS_W = 2 * 30 + 6 + PAD.x
+
+-- Posicion en pixeles (esquina superior izquierda), guardada en CSP entre sesiones.
+local stored = ac.storage({ posX = 24, posY = 90 }, 'clippingPoint.compJudge.')
+local function validNumber(v, default)
+  if type(v) ~= 'number' or v ~= v or v == math.huge or v == -math.huge then return default end
+  return v
+end
+local pos = vec2(validNumber(stored.posX, 24), validNumber(stored.posY, 90))
+local dragging = false
 
 local function screenSize()
   local ok, info = pcall(ac.getUI)
@@ -2884,6 +2895,30 @@ local function screenSize()
     return info.windowSize.x, info.windowSize.y
   end
   return 1920, 1080
+end
+
+-- Arrastre por la cabecera (mismo patron que el menu principal, ver ui/menu.lua). La ventana
+-- nunca se sale de la pantalla; se guarda la posicion al soltar.
+local function updatePosition(height)
+  local sw, sh = screenSize()
+  local maxX, maxY = math.max(0, sw - WIDTH), math.max(0, sh - height)
+  local mouse = ui.mousePos()
+  local overHeader = mouse.x >= pos.x and mouse.x <= pos.x + WIDTH - BUTTONS_W
+      and mouse.y >= pos.y and mouse.y <= pos.y + HEADER_H
+  if not dragging and overHeader and ui.mouseClicked(ui.MouseButton.Left) then
+    dragging = true
+  end
+  if dragging then
+    if ui.mouseDown(ui.MouseButton.Left) then
+      local delta = ui.mouseDelta()
+      pos.x, pos.y = pos.x + delta.x, pos.y + delta.y
+    else
+      dragging = false
+      stored.posX, stored.posY = pos.x, pos.y
+    end
+  end
+  pos.x = math.max(0, math.min(maxX, pos.x))
+  pos.y = math.max(0, math.min(maxY, pos.y))
 end
 
 local PHASE_KEYS = {
@@ -3032,15 +3067,19 @@ function M.draw()
   core.state.typing = false -- lo vuelve a poner un campo de puntos activo (ui/comp_qualifying)
   local judgeMode = comp.isJudge()
   local show = (judgeMode and data.judgeOpen) or (not judgeMode and data.viewerOpen)
-  if not show or not comp.exists() then return end
+  if not show or not comp.exists() then
+    dragging = false
+    return
+  end
 
   local _, sh = screenSize()
   local height = data.judgeMin and MIN_H or math.min(math.max(420, sh - 180), 780)
+  updatePosition(height)
   ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
   ui.pushStyleColor(ui.StyleColor.Border, C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, PAD)
-  ui.toolWindow('clippingpoint/comp_judge', vec2(24, 90), vec2(WIDTH, height), false, true, function()
+  ui.toolWindow('clippingpoint/comp_judge', pos, vec2(WIDTH, height), false, true, function()
     header(judgeMode)
     if not data.judgeMin then body(judgeMode) end
   end)
