@@ -69,6 +69,10 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   los comandos de admin se comprueban siempre en el servidor.
 - `ACP_AdminPresetChange` (cliente → servidor, campo `presetId`): solicita cambiar al preset indicado.
   El servidor comprueba `IsAdministrator` antes de aceptar la solicitud y emitir el aviso/reinicio.
+- `ACP_AdminPlayerAction` (cliente → servidor, solo admin): `action` 1 advertir, 2 expulsar, 3 banear; `target`
+  (SessionId); al advertir, `reason` 1 bloquear pista, 2 comportamiento inadecuado, 3 texto libre en `text`
+  (string de 100 bytes).
+- `ACP_AdminWarning` (servidor → solo el piloto advertido): `reason` y `text`, como arriba.
 - `ACP_GhostAction` (cliente → servidor, solo admin): `action` 1 grabar, 2 parar (queda pendiente), 3 cancelar,
   4 cargar `id`, 5 quitar, 6 borrar `id`, 7 guardar la pendiente, 8 descartarla.
 - `ACP_GhostState` (servidor → quien pregunta): `state` 0 libre, 1 grabando, 2 guardada, 3 error, 4 pendiente de
@@ -143,6 +147,18 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   el reinicio no llega a hacerse.
 
 ## Cambios
+
+### 2026-12-19 (b): gestión de jugadores desde el menú
+- Eventos nuevos `ACP_AdminPlayerAction` y `ACP_AdminWarning` (ver arriba). Solo administradores; como en `/kick` y
+  `/ban`, nadie puede actuar sobre sí mismo ni expulsar o banear a otro administrador.
+- Expulsar y banear usan `EntryCarManager.KickAsync` y `BanAsync`. **El baneo es permanente** (blacklist de
+  AssettoServer, por Steam ID); para quitarlo hay que borrar el Steam ID de la blacklist.
+- La advertencia se envía solo al piloto advertido, que la ve en un cuadro del menú. No se escribe en el chat: si
+  no tiene CSP o el menú, no la ve.
+- Son los primeros eventos con un campo de texto. Son 100 bytes en UTF-8 y el servidor lo recorta antes de
+  enviarlo, porque `WriteStringFixed` lanza una excepción si no cabe. El tamaño tiene que ser el mismo en
+  `AdminWarningPacket.TextSize` y en `TEXT_SIZE` de `features/players.lua`.
+- **Sin compilar ni probar todavía.** Con el DLL anterior, advertir, expulsar y banear no hacen nada.
 
 ### 2026-12-19: aviso en pantalla al cambiar de circuito o preset
 - `GET /mapvote/status` añade `changeKind` y conserva `changingTo` y `changeInSeconds` mientras se aplica el

@@ -52,7 +52,10 @@ servidor muestran un aviso de conexión.
   las decisiones salen en pantalla para todos los jugadores.
 - **Administración:** las opciones de admin solo aparecen para los administradores
   reconocidos, y permiten cambiar de preset del servidor con aviso previo a todos los
-  jugadores.
+  jugadores. Desde "Gestionar jugadores" se abre una ventana con todos los conectados para
+  espectarlos, advertirlos, expulsarlos o banearlos (el baneo es permanente);
+  expulsar y banear piden confirmación en una ventana aparte. La advertencia
+  solo la ve el piloto advertido, en un cuadro en pantalla.
 - **Aviso de cambio:** cuando el servidor va a cambiar de circuito o de preset, todos los
   jugadores ven un cuadro con el nombre y la cuenta atrás, aunque tengan el menú cerrado.
 - **Interfaz a tu medida:** ventana arrastrable, tema oscuro, transparencia y color de
@@ -65,7 +68,8 @@ servidor muestran un aviso de conexión.
   abajo, los avisos del menú (durante unos segundos) y la tecla que lo abre y cierra.
 - **Barra lateral:** cada pestaña tiene un icono siempre visible a la izquierda. Al pasar el
   ratón por encima, la barra se despliega sobre el contenido y muestra el nombre completo
-  de cada pestaña; al quitarlo, vuelve a plegarse. Ajustes queda siempre abajo del todo.
+  de cada pestaña; al quitarlo, vuelve a plegarse. Ajustes queda siempre abajo del todo, y
+  Admin justo encima.
   Las pestañas de administración (Admin y Fantasma) solo aparecen para administradores.
 - **Transparencia:** la barra lateral usa la misma opacidad que el fondo del menú. El
   mínimo es un 15 %, así el fondo nunca queda del todo transparente y la barra, superpuesta,

@@ -11,7 +11,7 @@ T.applyBgAlpha(core.state.settings.bgAlpha)
 T.applyAccent(core.state.settings.accentIndex)
 
 -- visible es opcional; sin ella la pestana siempre se muestra.
--- bottom = true la ancla abajo del todo de la barra lateral.
+-- bottom = true la ancla abajo del todo de la barra lateral (en este orden: Admin encima de Ajustes).
 local TABS = {
   { id = 'car',      label = 'tab.car',      height = 640, draw = import('ui/tabs/car'),
     icon = { 'Car', 'Steering', 'SteeringWheel', 'Wrench' } },
@@ -29,7 +29,7 @@ local TABS = {
   { id = 'competition', label = 'tab.competition', height = 760, draw = import('ui/tabs/competition'),
     icon = { 'Trophy', 'Cup', 'Award', 'Medal', 'Flag' } },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
-    icon = { 'Shield', 'Key', 'Lock', 'Hammer' },
+    icon = { 'Shield', 'Key', 'Lock', 'Hammer' }, bottom = true,
     visible = function()
       return admin.data.isAdmin or admin.data.pluginConnection == 'unavailable'
     end },
@@ -274,7 +274,7 @@ local function drawSidebar(tabs, width, height, expanded)
     end
   end
 
-  -- Las pestanas 'bottom' (Ajustes) se apilan desde abajo del todo.
+  -- Las pestanas 'bottom' (Admin y Ajustes) se apilan desde abajo del todo.
   local by = height - SIDEBAR_PAD_Y - #bottom * SIDEBAR_BTN_H - (#bottom - 1) * SIDEBAR_BTN_GAP
   for _, t in ipairs(bottom) do
     place(math.max(y, by))

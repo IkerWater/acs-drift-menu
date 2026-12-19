@@ -18,6 +18,7 @@ local state = {
   presetsState = 'idle',
   presetsError = nil,
   selectedPreset = nil,
+  playersOpen = false, -- ventana de jugadores (ui/admin_players)
 }
 M.data = state
 
@@ -86,7 +87,8 @@ function M.retry()
 end
 
 function M.update(dt, active)
-  if not core.state.open then
+  -- La ventana de jugadores sigue abierta con el menu cerrado y depende de este estado.
+  if not core.state.open and not state.playersOpen then
     pollTimer = 0
     return
   end

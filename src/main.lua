@@ -17,6 +17,9 @@ local ghostConfirm = import('ui/ghost_confirm')
 local spectateHud = import('ui/spectate_hud')
 local compJudge = import('ui/comp_judge')
 local compOverlay = import('ui/comp_overlay')
+local adminPlayers = import('ui/admin_players')
+local adminWarning = import('ui/admin_warning')
+local adminConfirm = import('ui/admin_confirm')
 
 function script.update(dt)
   local sim = ac.getSim()
@@ -64,4 +67,7 @@ function script.drawUI(dt)
   spectateHud.draw()
   compJudge.draw()
   compOverlay.draw()
+  adminPlayers.draw() -- despues de compJudge, que reinicia core.state.typing
+  adminWarning.draw() -- despues de changeNotice, para colocarse debajo
+  adminConfirm.draw() -- lo ultimo: ventana modal por encima de todo
 end

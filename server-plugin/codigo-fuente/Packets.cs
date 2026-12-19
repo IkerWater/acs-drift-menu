@@ -26,6 +26,40 @@ public class AdminPresetChangePacket : OnlineEvent<AdminPresetChangePacket>
     public ushort PresetId;
 }
 
+/// <summary>Cliente → servidor: acción de un administrador sobre un jugador. action: 1 advertir, 2 expulsar,
+/// 3 banear. reason (solo al advertir): 1 bloquear pista, 2 comportamiento inadecuado, 3 texto libre en text.
+/// target es el SessionId. El servidor valida que sea admin.</summary>
+[OnlineEvent(Key = "ACP_AdminPlayerAction")]
+public class AdminPlayerActionPacket : OnlineEvent<AdminPlayerActionPacket>
+{
+    [OnlineEventField(Name = "action")]
+    public byte Action;
+
+    [OnlineEventField(Name = "reason")]
+    public byte Reason;
+
+    [OnlineEventField(Name = "target")]
+    public byte Target;
+
+    [OnlineEventField(Name = "text", Size = AdminWarningPacket.TextSize)]
+    public string Text = "";
+}
+
+/// <summary>Servidor → solo el piloto advertido: advertencia de un administrador (reason y text como en
+/// ACP_AdminPlayerAction). Text no puede pasar de TextSize bytes en UTF-8: el envío lanzaría una excepción.</summary>
+[OnlineEvent(Key = "ACP_AdminWarning")]
+public class AdminWarningPacket : OnlineEvent<AdminWarningPacket>
+{
+    // Bytes. Tiene que coincidir con TEXT_SIZE en features/players.lua.
+    public const int TextSize = 100;
+
+    [OnlineEventField(Name = "reason")]
+    public byte Reason;
+
+    [OnlineEventField(Name = "text", Size = TextSize)]
+    public string Text = "";
+}
+
 /// <summary>Cliente → servidor: acción del menú (1 = proponer, 2 = a favor, 3 = en contra).</summary>
 [OnlineEvent(Key = "ACP_MapVoteAction")]
 public class MapVoteActionPacket : OnlineEvent<MapVoteActionPacket>

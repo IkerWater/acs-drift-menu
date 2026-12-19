@@ -14,6 +14,13 @@ end
 return function()
   local data = admin.data
   sectionTitle(I18N.get('tab.admin'), C.accentHi)
+  -- Antes del aviso de conexion: un fallo al cargar los presets no debe ocultar este boton.
+  if data.isAdmin then
+    if styledButton(I18N.get('players.manage'), vec2(-0.1, 36), data.playersOpen) then
+      data.playersOpen = not data.playersOpen
+    end
+    ui.dummy(vec2(0, 4))
+  end
   if data.pluginConnection == 'unavailable' or data.presetsState == 'error' then
     smallText(I18N.get('plugin.connection_warning'))
     ui.dummy(vec2(0, 4))

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 using AssettoServer;
 using AssettoServer.Network.Tcp;
@@ -80,6 +81,7 @@ public class AcsDriftServerPlugin : BackgroundService
             clientMessageTypeManager.RegisterOnlineEvent<MapVoteActionPacket>(OnAction);
             clientMessageTypeManager.RegisterOnlineEvent<AdminStatusRequestPacket>(OnAdminStatusRequest);
             clientMessageTypeManager.RegisterOnlineEvent<AdminPresetChangePacket>(OnAdminPresetChange);
+            clientMessageTypeManager.RegisterOnlineEvent<AdminPlayerActionPacket>(OnAdminPlayerAction);
             // VotingPresetPlugin también la declara y añadirla dos veces rompe el arranque:
             // si ese plugin está activado, se la dejamos a él.
             var votingPreset = serverConfig.Extra.EnablePlugins?.Any(p =>
@@ -166,6 +168,88 @@ public class AcsDriftServerPlugin : BackgroundService
         }
 
         AdminSetPreset(client, packet.PresetId);
+    }
+
+    // ------------------------------------------------------------------ gestión de jugadores (admin)
+    private const byte WarnReasonBlocking = 1;
+    private const byte WarnReasonBehaviour = 2;
+    private const byte WarnReasonCustom = 3;
+
+    private void OnAdminPlayerAction(ACTcpClient client, AdminPlayerActionPacket packet)
+        => _ = HandlePlayerActionAsync(client, packet);
+
+    // Nadie espera esta tarea: cualquier error tiene que quedar en el log aquí.
+    private async Task HandlePlayerActionAsync(ACTcpClient client, AdminPlayerActionPacket packet)
+    {
+        try
+        {
+            if (!client.IsAdministrator)
+            {
+                Send(client, "This action requires administrator privileges.");
+                return;
+            }
+
+            var target = _entryCarManager.ConnectedCars.Values
+                .Select(car => car.Client)
+                .OfType<ACTcpClient>()
+                .FirstOrDefault(c => c.SessionId == packet.Target);
+            if (target == null) { Send(client, "That player is no longer connected."); return; }
+            if (target == client) { Send(client, "You cannot do that to yourself."); return; }
+
+            switch (packet.Action)
+            {
+                case 1:
+                    Warn(client, target, packet);
+                    break;
+                // Mismas reglas que /kick y /ban de AssettoServer. KickAsync y BanAsync lo anuncian en el chat.
+                case 2:
+                    if (target.IsAdministrator) { Send(client, "You cannot kick an administrator."); return; }
+                    Log.Information("ClippingPoint Server: {Admin} kicks {Name} ({Guid})", client.Name, target.Name, target.Guid);
+                    await _entryCarManager.KickAsync(target, (string?)null, client);
+                    break;
+                case 3:
+                    if (target.IsAdministrator) { Send(client, "You cannot ban an administrator."); return; }
+                    Log.Information("ClippingPoint Server: {Admin} bans {Name} ({Guid})", client.Name, target.Name, target.Guid);
+                    await _entryCarManager.BanAsync(target, null, client);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "ClippingPoint Server: admin action {Action} by {Name} failed", packet.Action, client.Name);
+        }
+    }
+
+    // La advertencia solo la recibe el piloto advertido: nunca por broadcast ni por chat.
+    private static void Warn(ACTcpClient client, ACTcpClient target, AdminPlayerActionPacket packet)
+    {
+        if (packet.Reason is < WarnReasonBlocking or > WarnReasonCustom) { Send(client, "Invalid warning."); return; }
+        var text = packet.Reason == WarnReasonCustom ? CleanWarningText(packet.Text) : "";
+        if (packet.Reason == WarnReasonCustom && text.Length == 0) { Send(client, "The warning is empty."); return; }
+
+        target.SendPacket(new AdminWarningPacket { Reason = packet.Reason, Text = text });
+        Send(client, $"Warning sent to {target.Name}.");
+        Log.Information("ClippingPoint Server: {Admin} warns {Name} ({Guid}), reason {Reason} {Text}",
+            client.Name, target.Name, target.Guid, packet.Reason, text);
+    }
+
+    // Una línea sin caracteres de control y de AdminWarningPacket.TextSize bytes como mucho, sin partir un carácter.
+    private static string CleanWarningText(string? text)
+    {
+        text ??= "";
+        var end = text.IndexOf('\0');
+        if (end >= 0) text = text[..end];
+
+        var clean = new StringBuilder();
+        var bytes = 0;
+        foreach (var rune in text.Trim().EnumerateRunes())
+        {
+            var r = Rune.IsControl(rune) ? new Rune(' ') : rune;
+            bytes += r.Utf8SequenceLength;
+            if (bytes > AdminWarningPacket.TextSize) break;
+            clean.Append(r.ToString());
+        }
+        return clean.ToString().Trim();
     }
 
     // ------------------------------------------------------------------ acciones de jugador

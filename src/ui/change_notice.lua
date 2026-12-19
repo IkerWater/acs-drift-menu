@@ -4,7 +4,9 @@ local T = import('ui/theme')
 local I18N = import('i18n')
 local C, smallText, sectionTitle = T.C, T.smallText, T.sectionTitle
 
-local M = {}
+local M = {
+  bottom = 0, -- borde inferior del cuadro en pantalla (0 = no se muestra)
+}
 
 local WIDTH = 460
 local GRACE = 10 -- segundos que se mantiene tras la cuenta atras si el servidor ya no responde
@@ -18,6 +20,7 @@ local function screenWidth()
 end
 
 function M.draw()
+  M.bottom = 0
   local change = mv.data.change
   if not change then return end
   local left = change.endsAt - os.clock()
@@ -27,6 +30,7 @@ function M.draw()
   -- centrado arriba, por debajo del indicador REC del fantasma
   local position = vec2(math.max(0, (screenWidth() - WIDTH) / 2), 80)
 
+  M.bottom = position.y + height
   ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
   ui.pushStyleColor(ui.StyleColor.Border, C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)

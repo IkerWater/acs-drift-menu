@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-19 17:19).
+-- GENERADO EL (2026-12-19 18:09).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -207,6 +207,7 @@ local state = {
   presetsState = 'idle',
   presetsError = nil,
   selectedPreset = nil,
+  playersOpen = false, -- ventana de jugadores (ui/admin_players)
 }
 M.data = state
 
@@ -275,7 +276,8 @@ function M.retry()
 end
 
 function M.update(dt, active)
-  if not core.state.open then
+  -- La ventana de jugadores sigue abierta con el menu cerrado y depende de este estado.
+  if not core.state.open and not state.playersOpen then
     pollTimer = 0
     return
   end
@@ -1181,6 +1183,173 @@ function M.castVote(yes)
   if not sendAction(yes and 2 or 3) then return end
   mapvote.myVote = yes
   mapvote.myVoteFor = mapvote.status and mapvote.status.proposal and mapvote.status.proposal.id or nil
+end
+
+return M
+end
+
+-- ===== modulo: features/players (src/features/players.lua) =====
+__modules['features/players'] = function()
+-- Gestion de jugadores (administradores): lista de conectados y acciones sobre ellos (advertir,
+-- expulsar, banear). Las acciones van por evento online y el servidor vuelve a comprobar que quien
+-- las pide es administrador. Tambien recibe la advertencia cuando el advertido es este jugador.
+local core = import('core')
+local spectate = import('features/spectate')
+local I18N = import('i18n')
+
+local M = {}
+
+local ACTION_WARN, ACTION_KICK, ACTION_BAN = 1, 2, 3
+M.REASON_BLOCKING, M.REASON_BEHAVIOUR, M.REASON_CUSTOM = 1, 2, 3
+
+-- Bytes del texto libre. Tiene que coincidir con AdminWarningPacket.TextSize en el servidor: el
+-- tamano forma parte de la firma del evento y, si no es igual, el mensaje no llega.
+local TEXT_SIZE = 100
+local WARNING_TIME = 10 -- s que se muestra la advertencia
+local CONFIRM_DELAY = 0.5 -- s hasta que se puede confirmar: un doble clic no debe llegar a hacerlo
+
+M.data = {
+  confirm = nil, -- { action = 'kick' | 'ban', player, at } a la espera de la ventana de confirmacion
+  warning = nil, -- { reason, text, at } advertencia recibida
+}
+local data = M.data
+
+local actionEvent = ac.OnlineEvent({
+  ac.StructItem.key('ACP_AdminPlayerAction'),
+  action = ac.StructItem.uint8(),
+  reason = ac.StructItem.uint8(),
+  target = ac.StructItem.uint8(),
+  text = ac.StructItem.string(TEXT_SIZE),
+})
+
+ac.OnlineEvent({
+  ac.StructItem.key('ACP_AdminWarning'),
+  reason = ac.StructItem.uint8(),
+  text = ac.StructItem.string(TEXT_SIZE),
+}, function(sender, message)
+  if sender ~= nil then return end -- solo mensajes del propio servidor
+  data.warning = { reason = message.reason, text = tostring(message.text or ''), at = os.clock() }
+end)
+
+-- ------------------------------------------------------------------ lista
+local function row(index)
+  local car = ac.getCar(index)
+  if not car then return nil end
+  return {
+    index = index,
+    sessionID = car.sessionID,
+    name = ac.getDriverName(index) or ('#' .. tostring(index)),
+    car = ac.getCarName(index) or '',
+    isMe = index == 0,
+    isGhost = index ~= 0 and spectate.isGhost(index),
+  }
+end
+
+-- Todos los conectados (uno mismo primero), sin trafico IA.
+function M.list()
+  local out = { row(0) }
+  for _, i in ipairs(spectate.players()) do out[#out + 1] = row(i) end
+  return out
+end
+
+-- ------------------------------------------------------------------ acciones
+-- Las plazas se reutilizan: si el jugador se ha ido y ha entrado otro, no se actua sobre el nuevo.
+local function stillThere(sessionID, name)
+  for _, p in ipairs(M.list()) do
+    if p.sessionID == sessionID then return p.name == name end
+  end
+  return false
+end
+
+local function send(action, player, reason, text)
+  if not stillThere(player.sessionID, player.name) then
+    core.notify(I18N.get('players.gone', player.name))
+    return false
+  end
+  local ok, err = pcall(function()
+    actionEvent({ action = action, reason = reason or 0, target = player.sessionID, text = text or '' })
+  end)
+  if not ok then core.notify(I18N.get('players.send_error', tostring(err))) end
+  return ok
+end
+
+-- Recorta a TEXT_SIZE bytes sin partir un caracter UTF-8 (tildes, enes...).
+local function fit(text)
+  text = text:gsub('%c', ' '):match('^%s*(.-)%s*$')
+  if #text <= TEXT_SIZE then return text end
+  local n = TEXT_SIZE
+  while n > 0 do
+    local following = text:byte(n + 1)
+    if following < 0x80 or following >= 0xC0 then break end
+    n = n - 1
+  end
+  return text:sub(1, n)
+end
+
+function M.warn(player, reason, text)
+  if reason == M.REASON_CUSTOM then
+    text = fit(text or '')
+    if text == '' then return false end
+  else
+    text = ''
+  end
+  return send(ACTION_WARN, player, reason, text)
+end
+
+-- Expulsar y banear: ask() abre la ventana modal (ui/admin_confirm) y solo confirm() lo envia.
+local CONFIRM_ACTIONS = { kick = ACTION_KICK, ban = ACTION_BAN }
+
+function M.ask(action, player)
+  if data.confirm then return end
+  data.confirm = { action = action, player = player, at = os.clock() }
+end
+
+function M.cancel()
+  data.confirm = nil
+end
+
+-- Confirmacion abierta o nil. Se cierra sola si el jugador se va.
+function M.pending()
+  local c = data.confirm
+  if c and not stillThere(c.player.sessionID, c.player.name) then
+    data.confirm = nil
+    core.notify(I18N.get('players.gone', c.player.name))
+  end
+  return data.confirm
+end
+
+function M.canConfirm()
+  return data.confirm ~= nil and os.clock() - data.confirm.at >= CONFIRM_DELAY
+end
+
+function M.confirm()
+  if not M.canConfirm() then return false end
+  local c = data.confirm
+  data.confirm = nil
+  return send(CONFIRM_ACTIONS[c.action], c.player)
+end
+
+-- Ojo: empieza a ver a ese jugador, o deja de espectar si ya es el que se esta viendo.
+function M.watch(player)
+  local s = spectate.data
+  if s.active and s.target == player.index then return spectate.stop() end
+  if s.active then return spectate.focus(player.index) end
+  s.selected = player.index
+  spectate.start(player.index)
+end
+
+-- ------------------------------------------------------------------ advertencia recibida
+-- Devuelve el texto a mostrar, o nil si no hay ninguna advertencia vigente.
+function M.warningText()
+  local w = data.warning
+  if not w then return nil end
+  if os.clock() - w.at > WARNING_TIME then
+    data.warning = nil
+    return nil
+  end
+  if w.reason == M.REASON_BLOCKING then return I18N.get('players.reason_blocking') end
+  if w.reason == M.REASON_BEHAVIOUR then return I18N.get('players.reason_behaviour') end
+  return w.text
 end
 
 return M
@@ -2107,6 +2276,27 @@ local strings = {
     ['admin.preset_apply'] = 'CHANGE PRESET & RESTART',
     ['admin.preset_sent'] = 'Preset change requested. The server will announce the restart.',
     ['admin.preset_send_error'] = 'Could not request preset change: %s',
+    ['players.manage'] = 'MANAGE PLAYERS',
+    ['players.title'] = 'Players (%d)',
+    ['players.you'] = 'you',
+    ['players.watch'] = 'Spectate',
+    ['players.unwatch'] = 'Stop spectating',
+    ['players.warn'] = 'Warn',
+    ['players.kick'] = 'Kick',
+    ['players.ban'] = 'Ban permanently',
+    ['players.confirm_title'] = 'Confirm action',
+    ['players.confirm_kick'] = 'Do you want to kick %s?',
+    ['players.confirm_ban'] = 'Do you want to ban %s?',
+    ['players.confirm'] = 'CONFIRM',
+    ['players.cancel'] = 'CANCEL',
+    ['players.reason_blocking'] = 'Blocking the track',
+    ['players.reason_behaviour'] = 'Inappropriate behaviour',
+    ['players.custom_hint'] = 'Write another message...',
+    ['players.send'] = 'SEND',
+    ['players.gone'] = '%s is no longer on the server.',
+    ['players.send_error'] = 'Could not send the action: %s',
+    ['players.warning_title'] = 'Warning from an administrator',
+    ['players.warning_hint'] = 'Only you can see this message.',
     ['settings.general'] = 'General',
     ['settings.appearance'] = 'Appearance',
     ['tab.ghost'] = 'Ghost',
@@ -2424,6 +2614,27 @@ local strings = {
     ['admin.preset_apply'] = 'CAMBIAR PRESET Y REINICIAR',
     ['admin.preset_sent'] = 'Solicitud enviada. El servidor avisara del reinicio.',
     ['admin.preset_send_error'] = 'No se pudo solicitar el cambio de preset: %s',
+    ['players.manage'] = 'GESTIONAR JUGADORES',
+    ['players.title'] = 'Jugadores (%d)',
+    ['players.you'] = 'tú',
+    ['players.watch'] = 'Espectar',
+    ['players.unwatch'] = 'Dejar de espectar',
+    ['players.warn'] = 'Advertir',
+    ['players.kick'] = 'Expulsar',
+    ['players.ban'] = 'Banear permanentemente',
+    ['players.confirm_title'] = 'Confirmar',
+    ['players.confirm_kick'] = '¿Quieres expulsar a %s?',
+    ['players.confirm_ban'] = '¿Quieres banear a %s?',
+    ['players.confirm'] = 'CONFIRMAR',
+    ['players.cancel'] = 'CANCELAR',
+    ['players.reason_blocking'] = 'Bloquear pista',
+    ['players.reason_behaviour'] = 'Comportamiento inadecuado',
+    ['players.custom_hint'] = 'Escribe otro mensaje...',
+    ['players.send'] = 'ENVIAR',
+    ['players.gone'] = '%s ya no está en el servidor.',
+    ['players.send_error'] = 'No se pudo enviar la acción: %s',
+    ['players.warning_title'] = 'Advertencia de un administrador',
+    ['players.warning_hint'] = 'Solo tú ves este mensaje.',
     ['settings.general'] = 'General',
     ['settings.appearance'] = 'Apariencia',
     ['tab.ghost'] = 'Fantasma',
@@ -2680,6 +2891,354 @@ end
 return M
 end
 
+-- ===== modulo: ui/admin_confirm (src/ui/admin_confirm.lua) =====
+__modules['ui/admin_confirm'] = function()
+-- Ventana modal para confirmar una expulsion o un baneo. Cubre toda la pantalla, asi que mientras
+-- esta abierta no se puede pulsar nada de lo que hay detras.
+local players = import('features/players')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, sectionTitle, styledButton = T.C, T.sectionTitle, T.styledButton
+
+local M = {}
+
+local WIDTH, HEIGHT = 420, 170
+local PAD = vec2(18, 12)
+local BTN_H, GAP = 38, 10
+local DIM = rgbm(0, 0, 0, 0.6)
+
+local function screenSize()
+  local ok, info = pcall(ac.getUI)
+  if ok and info and info.windowSize and info.windowSize.x > 0 then
+    return info.windowSize.x, info.windowSize.y
+  end
+  return 1920, 1080
+end
+
+local function dialog(c)
+  local w, h = WIDTH - PAD.x * 2, HEIGHT - PAD.y * 2
+  sectionTitle(I18N.get('players.confirm_title'), C.accentHi)
+  ui.pushFont(ui.Font.Title)
+  ui.textWrapped(I18N.get('players.confirm_' .. c.action, c.player.name))
+  ui.popFont()
+
+  local half = (w - GAP) / 2
+  ui.setCursor(vec2(0, h - BTN_H))
+  if styledButton(I18N.get('players.cancel') .. '##confirm_cancel', vec2(half, BTN_H), false) then
+    players.cancel()
+  end
+  ui.setCursor(vec2(half + GAP, h - BTN_H))
+  if styledButton(I18N.get('players.confirm') .. '##confirm_ok', vec2(half, BTN_H), true,
+      not players.canConfirm()) then
+    players.confirm()
+  end
+end
+
+-- Llamar lo ultimo, despues de adminPlayers.draw(): tiene que quedar por encima de todo.
+function M.draw()
+  local c = players.pending()
+  if not c then return end
+  local sw, sh = screenSize()
+  local box = vec2(math.floor((sw - WIDTH) / 2), math.floor((sh - HEIGHT) / 2))
+
+  ui.pushStyleColor(ui.StyleColor.WindowBg, DIM)
+  ui.pushStyleColor(ui.StyleColor.Border, rgbm(0, 0, 0, 0))
+  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0))
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, 0)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
+  ui.toolWindow('clippingpoint/admin_confirm', vec2(0, 0), vec2(sw, sh), false, true, function()
+    -- Fondo casi opaco aunque el menu sea transparente: es una decision importante.
+    local bg = rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.95))
+    ui.drawRectFilled(box, box + vec2(WIDTH, HEIGHT), bg, 12)
+    ui.drawRect(box, box + vec2(WIDTH, HEIGHT), C.accentHi, 12)
+    ui.setCursor(box + PAD)
+    ui.childWindow('cp_admin_confirm', vec2(WIDTH - PAD.x * 2, HEIGHT - PAD.y * 2), false, function() dialog(c) end)
+  end)
+  ui.popStyleVar(2)
+  ui.popStyleColor(3)
+end
+
+return M
+end
+
+-- ===== modulo: ui/admin_players (src/ui/admin_players.lua) =====
+__modules['ui/admin_players'] = function()
+-- Ventana flotante del administrador: jugadores conectados con las acciones de cada uno (espectar,
+-- advertir, expulsar y banear). Se abre desde la pestana Admin, se arrastra por la cabecera y sigue
+-- visible con el menu cerrado.
+local core = import('core')
+local admin = import('features/admin')
+local players = import('features/players')
+local spectate = import('features/spectate')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, styledButton = T.C, T.styledButton
+
+local M = {}
+
+local WIDTH = 540
+local HEIGHT = 460
+local PAD = vec2(14, 10)
+local HEADER_H = 40      -- zona de arrastre (la cabecera, sin el boton de cerrar)
+local CLOSE_W = 30
+local STATUS_H = 24
+local ROW_H = 38
+local PANEL_H = 78       -- panel de la advertencia, bajo la fila del jugador
+local BTN_W, BTN_H, GAP = 34, 30, 6
+
+local function screenSize()
+  local ok, info = pcall(ac.getUI)
+  if ok and info and info.windowSize and info.windowSize.x > 0 then
+    return info.windowSize.x, info.windowSize.y
+  end
+  return 1920, 1080
+end
+
+-- Posicion en pixeles (esquina superior izquierda), guardada en CSP entre sesiones. Por defecto a la
+-- derecha: el panel del juez (que tambien es admin) sale a la izquierda.
+local DEFAULT_X = screenSize() - WIDTH - 24
+local stored = ac.storage({ posX = DEFAULT_X, posY = 90 }, 'clippingPoint.adminPlayers.')
+local function validNumber(v, default)
+  if type(v) ~= 'number' or v ~= v or v == math.huge or v == -math.huge then return default end
+  return v
+end
+local pos = vec2(validNumber(stored.posX, DEFAULT_X), validNumber(stored.posY, 90))
+local dragging = false
+
+-- Fila con el panel de advertencia abierto: { sessionID, name, text }
+local warnPanel = nil
+
+-- Arrastre por la cabecera (mismo patron que ui/comp_judge.lua).
+local function updatePosition()
+  local sw, sh = screenSize()
+  local mouse = ui.mousePos()
+  local overHeader = mouse.x >= pos.x and mouse.x <= pos.x + WIDTH - CLOSE_W - PAD.x
+      and mouse.y >= pos.y and mouse.y <= pos.y + HEADER_H
+  if not dragging and overHeader and ui.mouseClicked(ui.MouseButton.Left) then dragging = true end
+  if dragging then
+    if ui.mouseDown(ui.MouseButton.Left) then
+      local delta = ui.mouseDelta()
+      pos.x, pos.y = pos.x + delta.x, pos.y + delta.y
+    else
+      dragging = false
+      stored.posX, stored.posY = pos.x, pos.y
+    end
+  end
+  pos.x = math.max(0, math.min(math.max(0, sw - WIDTH), pos.x))
+  pos.y = math.max(0, math.min(math.max(0, sh - HEIGHT), pos.y))
+end
+
+local function panelOpen(p)
+  return warnPanel ~= nil and warnPanel.sessionID == p.sessionID and warnPanel.name == p.name
+end
+
+-- Boton cuadrado con icono; letter es el respaldo si este CSP no tiene el icono.
+local function iconButton(id, at, icon, letter, tooltip, selected)
+  ui.setCursor(at)
+  local pressed = styledButton('##players_' .. id, vec2(BTN_W, BTN_H), selected)
+  if ui.itemHovered() then ui.setTooltip(tooltip) end
+  local center = at + vec2(BTN_W / 2, BTN_H / 2)
+  if not T.icon({ icon }, center, 18, C.text) then
+    ui.setCursor(center - vec2(T.textWidth(letter) / 2, 8))
+    ui.textColored(letter, C.text)
+  end
+  return pressed
+end
+
+local function drawRow(p, y, width)
+  local slot = p.sessionID
+  local buttons = p.isMe and 0 or (p.isGhost and 1 or 4)
+  local x = width - 8 - buttons * BTN_W - math.max(0, buttons - 1) * GAP
+  local by = y + (ROW_H - BTN_H) / 2
+
+  local label = p.name
+  if p.isMe then label = label .. '  (' .. I18N.get('players.you') .. ')' end
+  if p.car ~= '' then label = label .. '  ·  ' .. p.car end
+  ui.pushClipRect(vec2(10, y), vec2(x - 8, y + ROW_H), true)
+  ui.setCursor(vec2(10, y + (ROW_H - 18) / 2))
+  ui.textColored(label, C.text)
+  ui.popClipRect()
+
+  if p.isMe then return end
+  local watching = spectate.data.active and spectate.data.target == p.index
+  if iconButton('eye_' .. slot, vec2(x, by), 'Eye', 'o',
+      I18N.get(watching and 'players.unwatch' or 'players.watch'), watching) then
+    players.watch(p)
+  end
+  if p.isGhost then return end
+
+  x = x + BTN_W + GAP
+  if iconButton('warn_' .. slot, vec2(x, by), 'Warning', '!', I18N.get('players.warn'), panelOpen(p)) then
+    warnPanel = not panelOpen(p) and { sessionID = slot, name = p.name, text = '' } or nil
+  end
+  x = x + BTN_W + GAP
+  if iconButton('kick_' .. slot, vec2(x, by), 'Kick', 'K', I18N.get('players.kick'), false) then
+    warnPanel = nil
+    players.ask('kick', p)
+  end
+  x = x + BTN_W + GAP
+  if iconButton('ban_' .. slot, vec2(x, by), 'Ban', 'B', I18N.get('players.ban'), false) then
+    warnPanel = nil
+    players.ask('ban', p)
+  end
+end
+
+local function drawWarnPanel(p, y, width)
+  local function warn(reason, text)
+    if players.warn(p, reason, text) then warnPanel = nil end
+  end
+  ui.drawRectFilled(vec2(6, y), vec2(width - 6, y + PANEL_H - 4), C.surface, 9)
+
+  local half = (width - 28 - GAP) / 2
+  ui.setCursor(vec2(14, y + 6))
+  if styledButton(I18N.get('players.reason_blocking') .. '##warn_blocking', vec2(half, 28), true) then
+    warn(players.REASON_BLOCKING)
+  end
+  ui.setCursor(vec2(14 + half + GAP, y + 6))
+  if styledButton(I18N.get('players.reason_behaviour') .. '##warn_behaviour', vec2(half, 28), true) then
+    warn(players.REASON_BEHAVIOUR)
+  end
+  if not warnPanel then return end
+
+  local sendW = 90
+  ui.setCursor(vec2(14, y + 42))
+  ui.setNextItemWidth(width - 28 - sendW - GAP)
+  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surfaceHi)
+  ui.pushStyleVar(ui.StyleVar.FrameRounding, 7)
+  local text, _, enter = ui.inputText(I18N.get('players.custom_hint') .. '##warn_text', warnPanel.text,
+      (ui.InputTextFlags and ui.InputTextFlags.Placeholder) or 0)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+  warnPanel.text = text
+  -- Mientras se escribe, la tecla del menu no lo abre ni lo cierra.
+  local ok, active = pcall(ui.itemActive)
+  if ok and active then core.state.typing = true end
+
+  ui.setCursor(vec2(width - 14 - sendW, y + 40))
+  local pressed = styledButton(I18N.get('players.send') .. '##warn_send', vec2(sendW, 28), true,
+      not text:find('%S'))
+  if pressed or enter then warn(players.REASON_CUSTOM, text) end
+end
+
+local function content()
+  local list = players.list()
+
+  ui.setCursor(vec2(PAD.x, PAD.y + 6))
+  ui.textColored(string.upper(I18N.get('players.title', #list)), C.accentHi)
+  ui.setCursor(vec2(WIDTH - PAD.x - CLOSE_W, PAD.y))
+  if styledButton('x##players_close', vec2(CLOSE_W, 28), false) then admin.data.playersOpen = false end
+
+  ui.setCursor(vec2(PAD.x, PAD.y + 36))
+  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
+  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
+  ui.childWindow('cp_admin_players', vec2(WIDTH - PAD.x * 2, HEIGHT - PAD.y * 2 - 36 - STATUS_H), false, function()
+    local width = ui.availableSpaceX()
+    local y = 4
+    local panelDrawn = false
+    for _, p in ipairs(list) do
+      drawRow(p, y, width)
+      y = y + ROW_H
+      if panelOpen(p) then
+        panelDrawn = true
+        drawWarnPanel(p, y, width)
+        y = y + PANEL_H
+      end
+    end
+    -- El jugador del panel se ha ido (o se acaba de cerrar): no dejarlo abierto para quien entre.
+    if not panelDrawn then warnPanel = nil end
+    ui.setCursor(vec2(0, y))
+    ui.dummy(vec2(1, 4))
+  end)
+  ui.popStyleVar(2)
+  ui.popStyleColor(1)
+
+  -- Ultimo aviso del menu: con el menu cerrado no se veria en otro sitio.
+  local state = core.state
+  if state.message ~= '' and os.clock() - state.messageTime < 6 then
+    ui.pushClipRect(vec2(PAD.x, HEIGHT - PAD.y - STATUS_H), vec2(WIDTH - PAD.x, HEIGHT), true)
+    ui.setCursor(vec2(PAD.x, HEIGHT - PAD.y - STATUS_H + 6))
+    ui.textColored(state.message, C.dim)
+    ui.popClipRect()
+  end
+end
+
+-- Llamar despues de compJudge.draw(), que pone core.state.typing a false en cada frame.
+function M.draw()
+  if not admin.data.isAdmin then admin.data.playersOpen = false end
+  if not admin.data.playersOpen then
+    dragging, warnPanel = false, nil
+    players.cancel()
+    return
+  end
+  -- Con la confirmacion abierta (ui/admin_confirm) esta ventana no responde al raton.
+  local blocked = players.pending() ~= nil
+  if blocked then dragging = false else updatePosition() end
+  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, PAD)
+  ui.toolWindow('clippingpoint/admin_players', pos, vec2(WIDTH, HEIGHT), false, not blocked, content)
+  ui.popStyleVar(2)
+  ui.popStyleColor(2)
+end
+
+return M
+end
+
+-- ===== modulo: ui/admin_warning (src/ui/admin_warning.lua) =====
+__modules['ui/admin_warning'] = function()
+-- Cuadro con la advertencia de un administrador. El servidor solo se la manda al piloto advertido,
+-- asi que nadie mas la ve. Sale aunque el menu este cerrado.
+local players = import('features/players')
+local comp = import('features/competition')
+local changeNotice = import('ui/change_notice')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle = T.C, T.smallText, T.sectionTitle
+
+local M = {}
+
+local WIDTH = 460
+local TOP = 80
+local height = 120 -- se ajusta al contenido (el texto libre puede ocupar varias lineas)
+
+local function screenWidth()
+  local ok, info = pcall(ac.getUI)
+  if ok and info and info.windowSize and info.windowSize.x > 0 then return info.windowSize.x end
+  return 1920
+end
+
+-- Llamar despues de changeNotice.draw(): se coloca debajo de los avisos que ya haya arriba.
+function M.draw()
+  local text = players.warningText()
+  if not text then return end
+
+  local y = math.max(TOP, changeNotice.bottom + 10)
+  if #comp.data.notices > 0 then
+    y = math.max(y, 24 + #comp.data.notices * 46 + 10) -- avisos de la competicion (ui/comp_overlay)
+  end
+  local position = vec2(math.max(0, (screenWidth() - WIDTH) / 2), y)
+
+  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, C.accentHi)
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
+  ui.toolWindow('clippingpoint/admin_warning', position, vec2(WIDTH, height), false, false, function()
+    sectionTitle(I18N.get('players.warning_title'), C.accentHi)
+    ui.pushFont(ui.Font.Title)
+    ui.textWrapped(text)
+    ui.popFont()
+    smallText(I18N.get('players.warning_hint'))
+    height = math.max(100, math.min(300, ui.getCursor().y + 10))
+  end)
+  ui.popStyleVar(2)
+  ui.popStyleColor(2)
+end
+
+return M
+end
+
 -- ===== modulo: ui/change_notice (src/ui/change_notice.lua) =====
 __modules['ui/change_notice'] = function()
 -- Aviso para todos de que el servidor cambia de circuito o de preset (se ve aunque el menu este cerrado).
@@ -2688,7 +3247,9 @@ local T = import('ui/theme')
 local I18N = import('i18n')
 local C, smallText, sectionTitle = T.C, T.smallText, T.sectionTitle
 
-local M = {}
+local M = {
+  bottom = 0, -- borde inferior del cuadro en pantalla (0 = no se muestra)
+}
 
 local WIDTH = 460
 local GRACE = 10 -- segundos que se mantiene tras la cuenta atras si el servidor ya no responde
@@ -2702,6 +3263,7 @@ local function screenWidth()
 end
 
 function M.draw()
+  M.bottom = 0
   local change = mv.data.change
   if not change then return end
   local left = change.endsAt - os.clock()
@@ -2711,6 +3273,7 @@ function M.draw()
   -- centrado arriba, por debajo del indicador REC del fantasma
   local position = vec2(math.max(0, (screenWidth() - WIDTH) / 2), 80)
 
+  M.bottom = position.y + height
   ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
   ui.pushStyleColor(ui.StyleColor.Border, C.accent)
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
@@ -3708,7 +4271,7 @@ T.applyBgAlpha(core.state.settings.bgAlpha)
 T.applyAccent(core.state.settings.accentIndex)
 
 -- visible es opcional; sin ella la pestana siempre se muestra.
--- bottom = true la ancla abajo del todo de la barra lateral.
+-- bottom = true la ancla abajo del todo de la barra lateral (en este orden: Admin encima de Ajustes).
 local TABS = {
   { id = 'car',      label = 'tab.car',      height = 640, draw = import('ui/tabs/car'),
     icon = { 'Car', 'Steering', 'SteeringWheel', 'Wrench' } },
@@ -3726,7 +4289,7 @@ local TABS = {
   { id = 'competition', label = 'tab.competition', height = 760, draw = import('ui/tabs/competition'),
     icon = { 'Trophy', 'Cup', 'Award', 'Medal', 'Flag' } },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
-    icon = { 'Shield', 'Key', 'Lock', 'Hammer' },
+    icon = { 'Shield', 'Key', 'Lock', 'Hammer' }, bottom = true,
     visible = function()
       return admin.data.isAdmin or admin.data.pluginConnection == 'unavailable'
     end },
@@ -3971,7 +4534,7 @@ local function drawSidebar(tabs, width, height, expanded)
     end
   end
 
-  -- Las pestanas 'bottom' (Ajustes) se apilan desde abajo del todo.
+  -- Las pestanas 'bottom' (Admin y Ajustes) se apilan desde abajo del todo.
   local by = height - SIDEBAR_PAD_Y - #bottom * SIDEBAR_BTN_H - (#bottom - 1) * SIDEBAR_BTN_GAP
   for _, t in ipairs(bottom) do
     place(math.max(y, by))
@@ -4357,6 +4920,13 @@ end
 return function()
   local data = admin.data
   sectionTitle(I18N.get('tab.admin'), C.accentHi)
+  -- Antes del aviso de conexion: un fallo al cargar los presets no debe ocultar este boton.
+  if data.isAdmin then
+    if styledButton(I18N.get('players.manage'), vec2(-0.1, 36), data.playersOpen) then
+      data.playersOpen = not data.playersOpen
+    end
+    ui.dummy(vec2(0, 4))
+  end
   if data.pluginConnection == 'unavailable' or data.presetsState == 'error' then
     smallText(I18N.get('plugin.connection_warning'))
     ui.dummy(vec2(0, 4))
@@ -5640,6 +6210,9 @@ local ghostConfirm = import('ui/ghost_confirm')
 local spectateHud = import('ui/spectate_hud')
 local compJudge = import('ui/comp_judge')
 local compOverlay = import('ui/comp_overlay')
+local adminPlayers = import('ui/admin_players')
+local adminWarning = import('ui/admin_warning')
+local adminConfirm = import('ui/admin_confirm')
 
 function script.update(dt)
   local sim = ac.getSim()
@@ -5687,6 +6260,9 @@ function script.drawUI(dt)
   spectateHud.draw()
   compJudge.draw()
   compOverlay.draw()
+  adminPlayers.draw() -- despues de compJudge, que reinicia core.state.typing
+  adminWarning.draw() -- despues de changeNotice, para colocarse debajo
+  adminConfirm.draw() -- lo ultimo: ventana modal por encima de todo
 end
 end
 import('__main')
