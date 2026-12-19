@@ -154,11 +154,11 @@ local CONTACT_COOLDOWN = 1   -- s entre avisos de la misma pareja (al enviar y a
 -- Margen que se quita a cada semieje de la caja: hace falta solaparse el doble para que
 -- cuente. A lo ancho es mayor porque la caja incluye los retrovisores. Subirlos si sigue
 -- habiendo falsos positivos; bajarlos si se escapan toques reales.
-local CONTACT_SHRINK_SIDE = 0.15 -- m (solape lateral de ~30 cm)
-local CONTACT_SHRINK_LONG = 0.10 -- m (solape frontal/trasero de ~20 cm)
+local CONTACT_SHRINK_SIDE = 0.10 -- m (solape lateral de ~20 cm)
+local CONTACT_SHRINK_LONG = 0.07 -- m (solape frontal/trasero de ~14 cm)
 -- El solape tiene que durar al menos esto: la posicion de los coches remotos se extrapola y
 -- a veces "salta" un instante uno sobre otro sin que se hayan tocado.
-local CONTACT_MIN_TIME = 0.06    -- s
+local CONTACT_MIN_TIME = 0.03    -- s
 local CONTACT_MAX_DY = 1.5   -- m de diferencia de altura entre los centros
 
 local function indexOfSession(id)
