@@ -53,6 +53,8 @@ servidor muestran un aviso de conexión.
 - **Administración:** las opciones de admin solo aparecen para los administradores
   reconocidos, y permiten cambiar de preset del servidor con aviso previo a todos los
   jugadores.
+- **Aviso de cambio:** cuando el servidor va a cambiar de circuito o de preset, todos los
+  jugadores ven un cuadro con el nombre y la cuenta atrás, aunque tengan el menú cerrado.
 - **Interfaz a tu medida:** ventana arrastrable, tema oscuro, transparencia y color de
   acento ajustables, y español o inglés según prefieras. Tus ajustes se guardan en tu
   propio equipo.

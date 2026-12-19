@@ -18,6 +18,7 @@ local mapvote = {
   status = nil, statusError = nil,
   filter = '', selected = nil,
   pollTimer = 0, myVote = nil, myVoteFor = nil,
+  change = nil, -- { name, kind = 'track' | 'preset' | nil, endsAt } cambio en marcha (ui/change_notice)
 }
 M.data = mapvote
 
@@ -33,9 +34,25 @@ function M.loadTracks()
   end)
 end
 
+-- Un plugin antiguo no manda changeKind y deja de mandar el nombre al empezar el reinicio, y durante
+-- el reinicio no hay respuesta: en esos casos se conserva el ultimo cambio conocido.
+local function updateChange(status)
+  if not status then return end
+  if not status.changing then mapvote.change = nil return end
+  if not status.changingTo then return end
+  local endsAt = os.clock() + (status.changeInSeconds or 0)
+  local previous = mapvote.change
+  -- El servidor redondea a segundos: no mover la cuenta atras por diferencias pequenas.
+  if previous and previous.name == status.changingTo and math.abs(previous.endsAt - endsAt) < 2 then
+    endsAt = previous.endsAt
+  end
+  mapvote.change = { name = status.changingTo, kind = status.changeKind, endsAt = endsAt }
+end
+
 local function pollStatus()
   net.getJson('/mapvote/status', function(data, err)
     mapvote.status, mapvote.statusError = data, err
+    updateChange(data)
     if data and not data.active then mapvote.myVote, mapvote.myVoteFor = nil, nil end
   end)
 end

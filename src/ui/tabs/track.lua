@@ -132,7 +132,7 @@ return function()
 
   -- Cambio aprobado: cuenta atras
   if st and st.changing then
-    sectionTitle(I18N.get('track.changing'), C.accentHi)
+    sectionTitle(I18N.get(st.changeKind == 'preset' and 'track.changing_preset' or 'track.changing'), C.accentHi)
     smallText(I18N.get('track.restart', st.changeInSeconds or 0), C.accentHi)
     return
   end

@@ -42,7 +42,8 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
 
 ## API HTTP (para menús Lua)
 - `GET /mapvote/tracks`: circuitos instalados (id, carpeta, layout, nombre).
-- `GET /mapvote/status`: estado de la votación.
+- `GET /mapvote/status`: estado de la votación y del cambio en marcha: `changing`, `changeKind` (`track`,
+  `preset` o null), `changingTo` (nombre) y `changeInSeconds`. Se mantienen hasta el reinicio.
 - `GET /admin/presets`: presets disponibles (`id`, `name` para mostrar, `folder`, `current`).
 - `GET /cars/list`: coches del entry list con plazas libres ahora (`[{"id","name","free","total"}]`);
   el tráfico IA no cuenta como plaza libre.
@@ -142,6 +143,12 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
   el reinicio no llega a hacerse.
 
 ## Cambios
+
+### 2026-12-19: aviso en pantalla al cambiar de circuito o preset
+- `GET /mapvote/status` añade `changeKind` y conserva `changingTo` y `changeInSeconds` mientras se aplica el
+  cambio (antes se vaciaban al empezar). El menú lo usa para mostrar a todos un cuadro con el nombre y la cuenta
+  atrás. Con el DLL anterior el cuadro sale igual, pero sin decir si es circuito o preset.
+- **Sin compilar ni probar todavía.**
 
 ### 2026-12-17: competición de drift con juez
 - Archivos nuevos: `CompetitionLogic.cs` (ranking, sembrado, byes y avance del cuadro; no depende de

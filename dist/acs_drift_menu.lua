@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-18 11:57).
+-- GENERADO EL (2026-12-19 15:52).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -1107,6 +1107,7 @@ local mapvote = {
   status = nil, statusError = nil,
   filter = '', selected = nil,
   pollTimer = 0, myVote = nil, myVoteFor = nil,
+  change = nil, -- { name, kind = 'track' | 'preset' | nil, endsAt } cambio en marcha (ui/change_notice)
 }
 M.data = mapvote
 
@@ -1122,9 +1123,25 @@ function M.loadTracks()
   end)
 end
 
+-- Un plugin antiguo no manda changeKind y deja de mandar el nombre al empezar el reinicio, y durante
+-- el reinicio no hay respuesta: en esos casos se conserva el ultimo cambio conocido.
+local function updateChange(status)
+  if not status then return end
+  if not status.changing then mapvote.change = nil return end
+  if not status.changingTo then return end
+  local endsAt = os.clock() + (status.changeInSeconds or 0)
+  local previous = mapvote.change
+  -- El servidor redondea a segundos: no mover la cuenta atras por diferencias pequenas.
+  if previous and previous.name == status.changingTo and math.abs(previous.endsAt - endsAt) < 2 then
+    endsAt = previous.endsAt
+  end
+  mapvote.change = { name = status.changingTo, kind = status.changeKind, endsAt = endsAt }
+end
+
 local function pollStatus()
   net.getJson('/mapvote/status', function(data, err)
     mapvote.status, mapvote.statusError = data, err
+    updateChange(data)
     if data and not data.active then mapvote.myVote, mapvote.myVoteFor = nil, nil end
   end)
 end
@@ -2020,6 +2037,14 @@ local strings = {
     ['track.connection_error'] = 'No connection to server: %s',
     ['common.loading'] = 'Loading...',
     ['track.changing'] = 'Track change in progress',
+    ['track.changing_preset'] = 'Preset change in progress',
+    ['change.track'] = 'Changing track to',
+    ['change.preset'] = 'Changing preset to',
+    ['change.generic'] = 'Server changing to',
+    ['change.countdown'] = 'The server restarts in %d s.',
+    ['change.now'] = 'The server is restarting...',
+    ['change.track_hint'] = 'If you are not reconnected automatically, rejoin the server.',
+    ['change.preset_hint'] = 'You will be disconnected: rejoin through Content Manager and choose a car.',
     ['track.restart'] = 'The server restarts in %d s. Rejoin the server.',
     ['track.vote_active'] = 'Vote in progress',
     ['track.vote_counts'] = 'Yes: %d  |  No: %d  |  %d needed',
@@ -2329,6 +2354,14 @@ local strings = {
     ['track.connection_error'] = 'Sin conexion con el servidor: %s',
     ['common.loading'] = 'Consultando...',
     ['track.changing'] = 'Cambiando de circuito',
+    ['track.changing_preset'] = 'Cambiando de preset',
+    ['change.track'] = 'Cambiando al circuito',
+    ['change.preset'] = 'Cambiando al preset',
+    ['change.generic'] = 'El servidor cambia a',
+    ['change.countdown'] = 'El servidor se reinicia en %d s.',
+    ['change.now'] = 'El servidor se está reiniciando...',
+    ['change.track_hint'] = 'Si no se te reconecta automáticamente, vuelve a entrar al servidor.',
+    ['change.preset_hint'] = 'Se te desconectará: vuelve a entrar desde Content Manager y elige coche.',
     ['track.restart'] = 'El servidor se reinicia en %d s. Vuelve a entrar al servidor.',
     ['track.vote_active'] = 'Votacion en curso',
     ['track.vote_counts'] = 'A favor: %d  |  En contra: %d  |  Necesarios: %d',
@@ -2642,6 +2675,57 @@ function M.getJson(path, callback)
     end)
   end)
   if not ok then callback(nil, tostring(err)) end
+end
+
+return M
+end
+
+-- ===== modulo: ui/change_notice (src/ui/change_notice.lua) =====
+__modules['ui/change_notice'] = function()
+-- Aviso para todos de que el servidor cambia de circuito o de preset (se ve aunque el menu este cerrado).
+local mv = import('features/mapvote')
+local T = import('ui/theme')
+local I18N = import('i18n')
+local C, smallText, sectionTitle = T.C, T.smallText, T.sectionTitle
+
+local M = {}
+
+local WIDTH = 460
+local GRACE = 10 -- segundos que se mantiene tras la cuenta atras si el servidor ya no responde
+
+local height = 150 -- se ajusta al contenido (los nombres largos ocupan varias lineas)
+
+local function screenWidth()
+  local ok, info = pcall(ac.getUI)
+  if ok and info and info.windowSize and info.windowSize.x > 0 then return info.windowSize.x end
+  return 1920
+end
+
+function M.draw()
+  local change = mv.data.change
+  if not change then return end
+  local left = change.endsAt - os.clock()
+  if left < -GRACE then return end
+
+  local kind = (change.kind == 'track' or change.kind == 'preset') and change.kind or nil
+  -- centrado arriba, por debajo del indicador REC del fantasma
+  local position = vec2(math.max(0, (screenWidth() - WIDTH) / 2), 80)
+
+  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
+  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
+  ui.toolWindow('clippingpoint/change_notice', position, vec2(WIDTH, height), false, false, function()
+    sectionTitle(I18N.get('change.' .. (kind or 'generic')), C.accentHi)
+    ui.pushFont(ui.Font.Title)
+    ui.textWrapped(change.name)
+    ui.popFont()
+    smallText(left > 0 and I18N.get('change.countdown', math.ceil(left)) or I18N.get('change.now'), C.text)
+    if kind then smallText(I18N.get('change.' .. kind .. '_hint')) end
+    height = math.max(100, math.min(300, ui.getCursor().y + 10))
+  end)
+  ui.popStyleVar(2)
+  ui.popStyleColor(2)
 end
 
 return M
@@ -5242,7 +5326,7 @@ return function()
 
   -- Cambio aprobado: cuenta atras
   if st and st.changing then
-    sectionTitle(I18N.get('track.changing'), C.accentHi)
+    sectionTitle(I18N.get(st.changeKind == 'preset' and 'track.changing_preset' or 'track.changing'), C.accentHi)
     smallText(I18N.get('track.restart', st.changeInSeconds or 0), C.accentHi)
     return
   end
@@ -5550,6 +5634,7 @@ local spectate = import('features/spectate')
 local competition = import('features/competition')
 local menu = import('ui/menu')
 local voteWindow = import('ui/vote_window')
+local changeNotice = import('ui/change_notice')
 local ghostHud = import('ui/ghost_hud')
 local ghostConfirm = import('ui/ghost_confirm')
 local spectateHud = import('ui/spectate_hud')
@@ -5596,6 +5681,7 @@ function script.drawUI(dt)
   end
   if core.state.open then menu.drawWindow() end
   voteWindow.draw()
+  changeNotice.draw()
   ghostHud.draw()
   ghostConfirm.draw()
   spectateHud.draw()

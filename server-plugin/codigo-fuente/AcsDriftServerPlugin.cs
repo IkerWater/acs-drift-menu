@@ -45,6 +45,9 @@ public class AcsDriftServerPlugin : BackgroundService
     private TrackEntry? _pendingEntry;
     private PresetEntry? _pendingPreset;
     private DateTime _pendingAt;
+    // Cambio que ya se está aplicando (_restarting): el menú sigue mostrando su nombre hasta el reinicio.
+    private TrackEntry? _applyingEntry;
+    private PresetEntry? _applyingPreset;
     private DateTime _nextAllowedStart = DateTime.MinValue;
     private bool _restarting;
 
@@ -366,6 +369,8 @@ public class AcsDriftServerPlugin : BackgroundService
         {
             var (track, layout) = CurrentTrack;
             var v = _vote;
+            var entry = _pendingEntry ?? _applyingEntry;
+            var preset = _pendingPreset ?? _applyingPreset;
             return new
             {
                 current = new { track, layout, name = CurrentName() },
@@ -379,11 +384,12 @@ public class AcsDriftServerPlugin : BackgroundService
                 secondsLeft = v == null ? 0 : Remaining(v.EndsAt),
                 cooldownLeft = Remaining(_nextAllowedStart),
                 changing = _pendingEntry != null || _pendingPreset != null || _restarting,
-                changingTo = _pendingEntry?.Name ?? _pendingPreset?.Name,
-                changeInSeconds = _pendingEntry == null && _pendingPreset == null
+                changeKind = entry != null ? "track" : preset != null ? "preset" : null,
+                changingTo = entry?.Name ?? preset?.Name,
+                changeInSeconds = entry == null && preset == null
                     ? 0
                     : Remaining(_pendingAt) + _config.TransitionSeconds +
-                      (_pendingPreset == null ? 0 : PresetKickDisplaySeconds),
+                      (preset == null ? 0 : PresetKickDisplaySeconds),
                 voteDurationSeconds = _config.VoteDurationSeconds
             };
         }
@@ -410,12 +416,14 @@ public class AcsDriftServerPlugin : BackgroundService
                     if (_pendingEntry != null && now >= _pendingAt && !_restarting)
                     {
                         toApply = _pendingEntry;
+                        _applyingEntry = toApply;
                         _pendingEntry = null;
                         _restarting = true;
                     }
                     else if (_pendingPreset != null && now >= _pendingAt && !_restarting)
                     {
                         presetToApply = _pendingPreset;
+                        _applyingPreset = presetToApply;
                         _pendingPreset = null;
                         _restarting = true;
                     }
@@ -430,7 +438,12 @@ public class AcsDriftServerPlugin : BackgroundService
             catch (Exception ex)
             {
                 Log.Error(ex, "ClippingPoint Server: error in control loop");
-                lock (_lock) _restarting = false;
+                lock (_lock)
+                {
+                    _restarting = false;
+                    _applyingEntry = null;
+                    _applyingPreset = null;
+                }
             }
 
             try { await Task.Delay(500, stoppingToken); }
