@@ -4,6 +4,7 @@
 local core = import('core')
 local CONFIG = import('config')
 local admin = import('features/admin')
+local comp = import('features/competition')
 local T = import('ui/theme')
 local I18N = import('i18n')
 local C, accentLine, styledButton = T.C, T.accentLine, T.styledButton
@@ -11,7 +12,7 @@ T.applyBgAlpha(core.state.settings.bgAlpha)
 T.applyAccent(core.state.settings.accentIndex)
 
 -- visible es opcional; sin ella la pestana siempre se muestra.
--- bottom = true la ancla abajo del todo de la barra lateral (en este orden: Admin encima de Ajustes).
+-- bottom = true la ancla abajo del todo de la barra lateral (en este orden: Competicion, Admin, Ajustes).
 local TABS = {
   { id = 'car',      label = 'tab.car',      height = 640, draw = import('ui/tabs/car'),
     icon = { 'Car', 'Steering', 'SteeringWheel', 'Wrench' } },
@@ -25,9 +26,13 @@ local TABS = {
     icon = { 'Crosshair', 'Target', 'Pin', 'Location' } },
   { id = 'spectate', label = 'tab.spectate', height = 760, draw = import('ui/tabs/spectate'),
     icon = { 'Eye', 'Binoculars', 'Search' } },
-  -- Competicion de drift: la crean los admins (juez); el resto se une y la sigue.
+  -- Competicion de drift: la crean los admins (juez); el resto solo la ve cuando hay una
+  -- (para unirse y seguirla). Anclada abajo, encima de Admin / Ajustes.
   { id = 'competition', label = 'tab.competition', height = 760, draw = import('ui/tabs/competition'),
-    icon = { 'Trophy', 'Cup', 'Award', 'Medal', 'Flag' } },
+    icon = { 'Trophy', 'Cup', 'Award', 'Medal', 'Flag' }, bottom = true,
+    visible = function()
+      return admin.data.isAdmin or comp.exists()
+    end },
   { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
     icon = { 'Shield', 'Key', 'Lock', 'Hammer' }, bottom = true,
     visible = function()
@@ -274,7 +279,7 @@ local function drawSidebar(tabs, width, height, expanded)
     end
   end
 
-  -- Las pestanas 'bottom' (Admin y Ajustes) se apilan desde abajo del todo.
+  -- Las pestanas 'bottom' (Competicion, Admin y Ajustes) se apilan desde abajo del todo.
   local by = height - SIDEBAR_PAD_Y - #bottom * SIDEBAR_BTN_H - (#bottom - 1) * SIDEBAR_BTN_GAP
   for _, t in ipairs(bottom) do
     place(math.max(y, by))
