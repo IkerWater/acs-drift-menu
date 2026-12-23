@@ -210,7 +210,21 @@ function M.retry()
 end
 
 -- ------------------------------------------------------------------ acciones
+-- Antispam: tras cada accion que maneja la competicion, sus botones quedan deshabilitados medio
+-- segundo (ver M.busy). Las puntuaciones no cuentan: van por campos de texto y tienen su propio
+-- control de duplicados (ui/comp_qualifying), y bloquearlas cortaria pasar de un campo al siguiente.
+local COOLDOWN = 0.5
+local lastActionAt = -math.huge
+
+function M.busy()
+  return os.clock() - lastActionAt < COOLDOWN
+end
+
 local function send(action, target, value, extra)
+  if action ~= ACT.score then
+    if M.busy() then return false end
+    lastActionAt = os.clock()
+  end
   local ok, err = pcall(function()
     actionEvent({ action = action, extra = extra or 0, target = target or 0, value = value or 0 })
   end)

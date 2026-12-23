@@ -112,7 +112,7 @@ local function calledBar()
     ui.textColored(text, C.accentHi)
     local counting = data.lights and os.clock() < data.lights.goAt + 1
     ui.setCursor(vec2(w - 150, 7))
-    if styledButton(I18N.get('comp.go') .. '##bar_go', vec2(140, 32), true, counting) then comp.go() end
+    if styledButton(I18N.get('comp.go') .. '##bar_go', vec2(140, 32), true, counting or comp.busy()) then comp.go() end
   end)
   ui.popStyleVar(1)
   ui.popStyleColor(1)
@@ -138,7 +138,7 @@ local function registration(judgeMode)
       ui.textColored(e.name, e.sessionId < 0 and C.dim or C.text)
       if judgeMode then
         ui.setCursor(vec2(ui.windowSize().x - 46, y + 2))
-        if styledButton('x##reg_rm_' .. e.id, vec2(28, 26), false) then comp.remove(e.id) end
+        if styledButton('x##reg_rm_' .. e.id, vec2(28, 26), false, comp.busy()) then comp.remove(e.id) end
         if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
       end
     end
@@ -160,7 +160,7 @@ local function registration(judgeMode)
   if #names > 0 then smallText(I18N.get('comp.declined_list', table.concat(names, ', '))) end
   smallText(I18N.get('comp.registration_hint'))
   ui.dummy(vec2(0, 4))
-  if styledButton(I18N.get('comp.start_qualifying') .. '##start_q', vec2(-0.1, 36), true, #list < 2) then
+  if styledButton(I18N.get('comp.start_qualifying') .. '##start_q', vec2(-0.1, 36), true, #list < 2 or comp.busy()) then
     comp.startQualifying()
   end
 end
@@ -177,7 +177,7 @@ local function finished(judgeMode)
   bracket.drawBracket(math.max(120, ui.availableSpaceY() - (judgeMode and 50 or 6)), false)
   if judgeMode then
     ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('comp.close_competition') .. '##close_comp', vec2(-0.1, 34), true) then comp.close() end
+    if styledButton(I18N.get('comp.close_competition') .. '##close_comp', vec2(-0.1, 34), true, comp.busy()) then comp.close() end
   end
 end
 

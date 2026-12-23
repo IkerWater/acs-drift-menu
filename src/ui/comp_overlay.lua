@@ -58,9 +58,9 @@ local function drawInvite(sw)
     smallText(I18N.get('comp.invite_text', comp.judgeName()), C.text)
     ui.dummy(vec2(0, 6))
     local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('comp.join') .. '##invite_join', vec2(w, 34), true) then comp.join() end
+    if styledButton(I18N.get('comp.join') .. '##invite_join', vec2(w, 34), true, comp.busy()) then comp.join() end
     ui.sameLine(0, 6)
-    if styledButton(I18N.get('comp.decline') .. '##invite_decline', vec2(w, 34), false) then comp.decline() end
+    if styledButton(I18N.get('comp.decline') .. '##invite_decline', vec2(w, 34), false, comp.busy()) then comp.decline() end
   end)
 end
 

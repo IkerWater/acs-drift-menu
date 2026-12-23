@@ -42,7 +42,7 @@ local function judgeControls()
   ui.dummy(vec2(0, 2))
   if comp.phase() ~= 'finished' then
     local label = data.confirmCancel and I18N.get('comp.confirm_cancel') or I18N.get('comp.cancel')
-    if styledButton(label .. '##comp_cancel', vec2(-0.1, 30), data.confirmCancel) then comp.cancel() end
+    if styledButton(label .. '##comp_cancel', vec2(-0.1, 30), data.confirmCancel, comp.busy()) then comp.cancel() end
   end
 end
 
@@ -53,11 +53,11 @@ local function playerControls()
     if me then
       smallText(I18N.get('comp.you_joined'), C.accentHi)
       ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.leave') .. '##comp_leave', vec2(-0.1, 32), false) then comp.decline() end
+      if styledButton(I18N.get('comp.leave') .. '##comp_leave', vec2(-0.1, 32), false, comp.busy()) then comp.decline() end
     else
       if comp.declinedByMe() then smallText(I18N.get('comp.you_declined')) end
       ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.join') .. '##comp_join', vec2(-0.1, 36), true) then comp.join() end
+      if styledButton(I18N.get('comp.join') .. '##comp_join', vec2(-0.1, 36), true, comp.busy()) then comp.join() end
     end
   elseif me then
     smallText(I18N.get('comp.your_rank', me.rank, comp.formatScore(me.best)), C.accentHi)
@@ -69,7 +69,7 @@ local function playerControls()
   if admin.data.isAdmin and not comp.judgeOnline() and not me and phase ~= 'finished' then
     ui.dummy(vec2(0, 4))
     smallText(I18N.get('comp.judge_offline'), C.accentHi)
-    if styledButton(I18N.get('comp.take_over') .. '##comp_take', vec2(-0.1, 32), true) then comp.takeOver() end
+    if styledButton(I18N.get('comp.take_over') .. '##comp_take', vec2(-0.1, 32), true, comp.busy()) then comp.takeOver() end
   end
 
   if phase ~= 'registration' then
@@ -132,7 +132,7 @@ return function()
       ui.dummy(vec2(0, 4))
       smallText(I18N.get('comp.create_hint'))
       ui.dummy(vec2(0, 4))
-      if styledButton(I18N.get('comp.create') .. '##comp_create', vec2(-0.1, 38), true) then comp.create() end
+      if styledButton(I18N.get('comp.create') .. '##comp_create', vec2(-0.1, 38), true, comp.busy()) then comp.create() end
       keySection()
     end
     return

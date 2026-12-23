@@ -3,7 +3,7 @@
 local core = import('core')
 local T = import('ui/theme')
 local I18N = import('i18n')
-local C, smallText = T.C, T.smallText
+local C = T.C
 
 local M = {}
 
@@ -11,6 +11,7 @@ local WIDTH = 460
 local DURATION = 12 -- segundos visible (sin contar el fundido)
 local FADE = 0.8    -- segundos de fundido de entrada/salida
 local TITLE_A, TITLE_B, TITLE_SIZE = 'Clipping', 'Point', 35
+local GREETING_SIZE = 24 -- tamano de "Bienvenido a"
 
 local height = 200 -- se ajusta al contenido
 local shownAt       -- os.clock() del primer frame en pista (nil = aun no)
@@ -88,7 +89,15 @@ function M.draw()
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 16)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(18, 14))
   ui.toolWindow('clippingpoint/welcome', position, vec2(WIDTH, height), false, false, function()
-    centeredText(I18N.get('welcome.title'), faded(C.dim, alpha))
+    local greeting = I18N.get('welcome.title')
+    if ui.dwriteTextAligned then
+      ui.dwriteTextAligned(greeting, GREETING_SIZE, ui.Alignment.Center, ui.Alignment.Center,
+          vec2(ui.availableSpaceX(), 30), false, faded(C.dim, alpha))
+    else
+      ui.pushFont(ui.Font.Title)
+      centeredText(greeting, faded(C.dim, alpha))
+      ui.popFont()
+    end
     title(alpha)
     local p, w = ui.getCursor(), ui.availableSpaceX()
     ui.drawRectFilled(p, p + vec2(w, 2), faded(C.accent, alpha), 1)
@@ -96,8 +105,6 @@ function M.draw()
     ui.pushFont(ui.Font.Title)
     centeredText(I18N.get('welcome.key', key), faded(C.text, alpha))
     ui.popFont()
-    ui.dummy(vec2(0, 4))
-    smallText(I18N.get('welcome.hint'), faded(C.dim, alpha))
     height = math.max(120, math.min(320, ui.getCursor().y + 14))
   end)
   ui.popStyleVar(2)

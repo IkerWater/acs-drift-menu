@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-23 12:41).
+-- GENERADO EL (2026-12-23 12:50).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -612,7 +612,21 @@ function M.retry()
 end
 
 -- ------------------------------------------------------------------ acciones
+-- Antispam: tras cada accion que maneja la competicion, sus botones quedan deshabilitados medio
+-- segundo (ver M.busy). Las puntuaciones no cuentan: van por campos de texto y tienen su propio
+-- control de duplicados (ui/comp_qualifying), y bloquearlas cortaria pasar de un campo al siguiente.
+local COOLDOWN = 0.5
+local lastActionAt = -math.huge
+
+function M.busy()
+  return os.clock() - lastActionAt < COOLDOWN
+end
+
 local function send(action, target, value, extra)
+  if action ~= ACT.score then
+    if M.busy() then return false end
+    lastActionAt = os.clock()
+  end
   local ok, err = pcall(function()
     actionEvent({ action = action, extra = extra or 0, target = target or 0, value = value or 0 })
   end)
@@ -2168,7 +2182,6 @@ local strings = {
     ['menu.footer'] = '[%s] to open/close | ClippingPoint Menu by Water',
     ['welcome.title'] = 'Welcome to',
     ['welcome.key'] = 'Press [%s] to open the menu',
-    ['welcome.hint'] = 'You can change the key in the Settings tab.',
     ['car.title'] = 'Car',
     ['car.loading'] = 'Loading available cars...',
     ['car.server_error'] = 'Could not reach the server.',
@@ -2509,7 +2522,6 @@ local strings = {
     ['menu.footer'] = '[%s] para abrir/cerrar | ClippingPoint Menu by Water',
     ['welcome.title'] = 'Bienvenido a',
     ['welcome.key'] = 'Pulsa [%s] para abrir el menú',
-    ['welcome.hint'] = 'Puedes cambiar la tecla en la pestaña Ajustes.',
     ['car.title'] = 'Coche',
     ['car.loading'] = 'Consultando coches disponibles...',
     ['car.server_error'] = 'No se pudo consultar el servidor.',
@@ -3490,22 +3502,22 @@ function M.drawBattlePanel(judgeMode)
   local w = (ui.availableSpaceX() - 34 - gap * 2) / 2
   if M.eyeButton('battle_' .. battle.id, vec2(34, 32)) then M.watch(battle.leader, chaser) end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.call') .. '##battle_call', vec2(w, 32), called, battle.blocked) then
+  if styledButton(I18N.get('comp.call') .. '##battle_call', vec2(w, 32), called, battle.blocked or comp.busy()) then
     comp.callBattle(battle.id)
   end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.go') .. '##battle_go', vec2(w, 32), true, not called) then comp.go() end
+  if styledButton(I18N.get('comp.go') .. '##battle_go', vec2(w, 32), true, not called or comp.busy()) then comp.go() end
 
   local w3 = (ui.availableSpaceX() - gap * 2) / 3
-  if styledButton(I18N.get('comp.wins', comp.name(a)) .. '##win_a', vec2(w3, 34), false, battle.blocked) then
+  if styledButton(I18N.get('comp.wins', comp.name(a)) .. '##win_a', vec2(w3, 34), false, battle.blocked or comp.busy()) then
     comp.winner(battle.id, 0)
   end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.wins', comp.name(b)) .. '##win_b', vec2(w3, 34), false, battle.blocked) then
+  if styledButton(I18N.get('comp.wins', comp.name(b)) .. '##win_b', vec2(w3, 34), false, battle.blocked or comp.busy()) then
     comp.winner(battle.id, 1)
   end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.omt') .. '##omt', vec2(w3, 34), true) then comp.omt(battle.id) end
+  if styledButton(I18N.get('comp.omt') .. '##omt', vec2(w3, 34), true, comp.busy()) then comp.omt(battle.id) end
 end
 
 return M
@@ -3627,7 +3639,7 @@ local function calledBar()
     ui.textColored(text, C.accentHi)
     local counting = data.lights and os.clock() < data.lights.goAt + 1
     ui.setCursor(vec2(w - 150, 7))
-    if styledButton(I18N.get('comp.go') .. '##bar_go', vec2(140, 32), true, counting) then comp.go() end
+    if styledButton(I18N.get('comp.go') .. '##bar_go', vec2(140, 32), true, counting or comp.busy()) then comp.go() end
   end)
   ui.popStyleVar(1)
   ui.popStyleColor(1)
@@ -3653,7 +3665,7 @@ local function registration(judgeMode)
       ui.textColored(e.name, e.sessionId < 0 and C.dim or C.text)
       if judgeMode then
         ui.setCursor(vec2(ui.windowSize().x - 46, y + 2))
-        if styledButton('x##reg_rm_' .. e.id, vec2(28, 26), false) then comp.remove(e.id) end
+        if styledButton('x##reg_rm_' .. e.id, vec2(28, 26), false, comp.busy()) then comp.remove(e.id) end
         if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
       end
     end
@@ -3675,7 +3687,7 @@ local function registration(judgeMode)
   if #names > 0 then smallText(I18N.get('comp.declined_list', table.concat(names, ', '))) end
   smallText(I18N.get('comp.registration_hint'))
   ui.dummy(vec2(0, 4))
-  if styledButton(I18N.get('comp.start_qualifying') .. '##start_q', vec2(-0.1, 36), true, #list < 2) then
+  if styledButton(I18N.get('comp.start_qualifying') .. '##start_q', vec2(-0.1, 36), true, #list < 2 or comp.busy()) then
     comp.startQualifying()
   end
 end
@@ -3692,7 +3704,7 @@ local function finished(judgeMode)
   bracket.drawBracket(math.max(120, ui.availableSpaceY() - (judgeMode and 50 or 6)), false)
   if judgeMode then
     ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('comp.close_competition') .. '##close_comp', vec2(-0.1, 34), true) then comp.close() end
+    if styledButton(I18N.get('comp.close_competition') .. '##close_comp', vec2(-0.1, 34), true, comp.busy()) then comp.close() end
   end
 end
 
@@ -3807,9 +3819,9 @@ local function drawInvite(sw)
     smallText(I18N.get('comp.invite_text', comp.judgeName()), C.text)
     ui.dummy(vec2(0, 6))
     local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('comp.join') .. '##invite_join', vec2(w, 34), true) then comp.join() end
+    if styledButton(I18N.get('comp.join') .. '##invite_join', vec2(w, 34), true, comp.busy()) then comp.join() end
     ui.sameLine(0, 6)
-    if styledButton(I18N.get('comp.decline') .. '##invite_decline', vec2(w, 34), false) then comp.decline() end
+    if styledButton(I18N.get('comp.decline') .. '##invite_decline', vec2(w, 34), false, comp.busy()) then comp.decline() end
   end)
 end
 
@@ -4072,17 +4084,17 @@ function M.drawTable(height, judgeMode)
       if judgeMode and qualifying then
         if e.canMoveUp then
           ui.setCursor(vec2(c.up, y + 2))
-          if styledButton('^##up_' .. e.id, vec2(26, ROW_H - 6), true) then comp.tieUp(e.id) end
+          if styledButton('^##up_' .. e.id, vec2(26, ROW_H - 6), true, comp.busy()) then comp.tieUp(e.id) end
           if ui.itemHovered() then ui.setTooltip(I18N.get('comp.tie_up')) end
         end
         ui.setCursor(vec2(c.eye, y + 2))
         if bracket.eyeButton('q_' .. e.id, vec2(34, ROW_H - 6), e.sessionId < 0) then bracket.watch(e.id) end
         ui.setCursor(vec2(c.call, y + 2))
-        if styledButton(I18N.get('comp.call') .. '##call_' .. e.id, vec2(78, ROW_H - 6), called) then
+        if styledButton(I18N.get('comp.call') .. '##call_' .. e.id, vec2(78, ROW_H - 6), called, comp.busy()) then
           comp.call(e.id)
         end
         ui.setCursor(vec2(c.remove, y + 2))
-        if styledButton('x##rm_' .. e.id, vec2(26, ROW_H - 6), false) then comp.remove(e.id) end
+        if styledButton('x##rm_' .. e.id, vec2(26, ROW_H - 6), false, comp.busy()) then comp.remove(e.id) end
         if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
       end
     end
@@ -4158,7 +4170,7 @@ function M.drawClose()
 
   ui.dummy(vec2(0, 2))
   local label = data.bracketSize and I18N.get('comp.close_qualifying', data.bracketSize) or I18N.get('comp.close_qualifying_none')
-  if styledButton(label .. '##close_q', vec2(-0.1, 34), true, missing > 0 or not data.bracketSize) then
+  if styledButton(label .. '##close_q', vec2(-0.1, 34), true, missing > 0 or not data.bracketSize or comp.busy()) then
     comp.closeQualifying(data.bracketSize, data.bracketByes)
   end
 end
@@ -5126,7 +5138,7 @@ local function judgeControls()
   ui.dummy(vec2(0, 2))
   if comp.phase() ~= 'finished' then
     local label = data.confirmCancel and I18N.get('comp.confirm_cancel') or I18N.get('comp.cancel')
-    if styledButton(label .. '##comp_cancel', vec2(-0.1, 30), data.confirmCancel) then comp.cancel() end
+    if styledButton(label .. '##comp_cancel', vec2(-0.1, 30), data.confirmCancel, comp.busy()) then comp.cancel() end
   end
 end
 
@@ -5137,11 +5149,11 @@ local function playerControls()
     if me then
       smallText(I18N.get('comp.you_joined'), C.accentHi)
       ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.leave') .. '##comp_leave', vec2(-0.1, 32), false) then comp.decline() end
+      if styledButton(I18N.get('comp.leave') .. '##comp_leave', vec2(-0.1, 32), false, comp.busy()) then comp.decline() end
     else
       if comp.declinedByMe() then smallText(I18N.get('comp.you_declined')) end
       ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.join') .. '##comp_join', vec2(-0.1, 36), true) then comp.join() end
+      if styledButton(I18N.get('comp.join') .. '##comp_join', vec2(-0.1, 36), true, comp.busy()) then comp.join() end
     end
   elseif me then
     smallText(I18N.get('comp.your_rank', me.rank, comp.formatScore(me.best)), C.accentHi)
@@ -5153,7 +5165,7 @@ local function playerControls()
   if admin.data.isAdmin and not comp.judgeOnline() and not me and phase ~= 'finished' then
     ui.dummy(vec2(0, 4))
     smallText(I18N.get('comp.judge_offline'), C.accentHi)
-    if styledButton(I18N.get('comp.take_over') .. '##comp_take', vec2(-0.1, 32), true) then comp.takeOver() end
+    if styledButton(I18N.get('comp.take_over') .. '##comp_take', vec2(-0.1, 32), true, comp.busy()) then comp.takeOver() end
   end
 
   if phase ~= 'registration' then
@@ -5216,7 +5228,7 @@ return function()
       ui.dummy(vec2(0, 4))
       smallText(I18N.get('comp.create_hint'))
       ui.dummy(vec2(0, 4))
-      if styledButton(I18N.get('comp.create') .. '##comp_create', vec2(-0.1, 38), true) then comp.create() end
+      if styledButton(I18N.get('comp.create') .. '##comp_create', vec2(-0.1, 38), true, comp.busy()) then comp.create() end
       keySection()
     end
     return
@@ -6202,7 +6214,7 @@ __modules['ui/welcome'] = function()
 local core = import('core')
 local T = import('ui/theme')
 local I18N = import('i18n')
-local C, smallText = T.C, T.smallText
+local C = T.C
 
 local M = {}
 
@@ -6210,6 +6222,7 @@ local WIDTH = 460
 local DURATION = 12 -- segundos visible (sin contar el fundido)
 local FADE = 0.8    -- segundos de fundido de entrada/salida
 local TITLE_A, TITLE_B, TITLE_SIZE = 'Clipping', 'Point', 35
+local GREETING_SIZE = 24 -- tamano de "Bienvenido a"
 
 local height = 200 -- se ajusta al contenido
 local shownAt       -- os.clock() del primer frame en pista (nil = aun no)
@@ -6287,7 +6300,15 @@ function M.draw()
   ui.pushStyleVar(ui.StyleVar.WindowRounding, 16)
   ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(18, 14))
   ui.toolWindow('clippingpoint/welcome', position, vec2(WIDTH, height), false, false, function()
-    centeredText(I18N.get('welcome.title'), faded(C.dim, alpha))
+    local greeting = I18N.get('welcome.title')
+    if ui.dwriteTextAligned then
+      ui.dwriteTextAligned(greeting, GREETING_SIZE, ui.Alignment.Center, ui.Alignment.Center,
+          vec2(ui.availableSpaceX(), 30), false, faded(C.dim, alpha))
+    else
+      ui.pushFont(ui.Font.Title)
+      centeredText(greeting, faded(C.dim, alpha))
+      ui.popFont()
+    end
     title(alpha)
     local p, w = ui.getCursor(), ui.availableSpaceX()
     ui.drawRectFilled(p, p + vec2(w, 2), faded(C.accent, alpha), 1)
@@ -6295,8 +6316,6 @@ function M.draw()
     ui.pushFont(ui.Font.Title)
     centeredText(I18N.get('welcome.key', key), faded(C.text, alpha))
     ui.popFont()
-    ui.dummy(vec2(0, 4))
-    smallText(I18N.get('welcome.hint'), faded(C.dim, alpha))
     height = math.max(120, math.min(320, ui.getCursor().y + 14))
   end)
   ui.popStyleVar(2)

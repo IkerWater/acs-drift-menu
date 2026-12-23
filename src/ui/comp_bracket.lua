@@ -186,22 +186,22 @@ function M.drawBattlePanel(judgeMode)
   local w = (ui.availableSpaceX() - 34 - gap * 2) / 2
   if M.eyeButton('battle_' .. battle.id, vec2(34, 32)) then M.watch(battle.leader, chaser) end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.call') .. '##battle_call', vec2(w, 32), called, battle.blocked) then
+  if styledButton(I18N.get('comp.call') .. '##battle_call', vec2(w, 32), called, battle.blocked or comp.busy()) then
     comp.callBattle(battle.id)
   end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.go') .. '##battle_go', vec2(w, 32), true, not called) then comp.go() end
+  if styledButton(I18N.get('comp.go') .. '##battle_go', vec2(w, 32), true, not called or comp.busy()) then comp.go() end
 
   local w3 = (ui.availableSpaceX() - gap * 2) / 3
-  if styledButton(I18N.get('comp.wins', comp.name(a)) .. '##win_a', vec2(w3, 34), false, battle.blocked) then
+  if styledButton(I18N.get('comp.wins', comp.name(a)) .. '##win_a', vec2(w3, 34), false, battle.blocked or comp.busy()) then
     comp.winner(battle.id, 0)
   end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.wins', comp.name(b)) .. '##win_b', vec2(w3, 34), false, battle.blocked) then
+  if styledButton(I18N.get('comp.wins', comp.name(b)) .. '##win_b', vec2(w3, 34), false, battle.blocked or comp.busy()) then
     comp.winner(battle.id, 1)
   end
   ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.omt') .. '##omt', vec2(w3, 34), true) then comp.omt(battle.id) end
+  if styledButton(I18N.get('comp.omt') .. '##omt', vec2(w3, 34), true, comp.busy()) then comp.omt(battle.id) end
 end
 
 return M

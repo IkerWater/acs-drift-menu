@@ -150,17 +150,17 @@ function M.drawTable(height, judgeMode)
       if judgeMode and qualifying then
         if e.canMoveUp then
           ui.setCursor(vec2(c.up, y + 2))
-          if styledButton('^##up_' .. e.id, vec2(26, ROW_H - 6), true) then comp.tieUp(e.id) end
+          if styledButton('^##up_' .. e.id, vec2(26, ROW_H - 6), true, comp.busy()) then comp.tieUp(e.id) end
           if ui.itemHovered() then ui.setTooltip(I18N.get('comp.tie_up')) end
         end
         ui.setCursor(vec2(c.eye, y + 2))
         if bracket.eyeButton('q_' .. e.id, vec2(34, ROW_H - 6), e.sessionId < 0) then bracket.watch(e.id) end
         ui.setCursor(vec2(c.call, y + 2))
-        if styledButton(I18N.get('comp.call') .. '##call_' .. e.id, vec2(78, ROW_H - 6), called) then
+        if styledButton(I18N.get('comp.call') .. '##call_' .. e.id, vec2(78, ROW_H - 6), called, comp.busy()) then
           comp.call(e.id)
         end
         ui.setCursor(vec2(c.remove, y + 2))
-        if styledButton('x##rm_' .. e.id, vec2(26, ROW_H - 6), false) then comp.remove(e.id) end
+        if styledButton('x##rm_' .. e.id, vec2(26, ROW_H - 6), false, comp.busy()) then comp.remove(e.id) end
         if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
       end
     end
@@ -236,7 +236,7 @@ function M.drawClose()
 
   ui.dummy(vec2(0, 2))
   local label = data.bracketSize and I18N.get('comp.close_qualifying', data.bracketSize) or I18N.get('comp.close_qualifying_none')
-  if styledButton(label .. '##close_q', vec2(-0.1, 34), true, missing > 0 or not data.bracketSize) then
+  if styledButton(label .. '##close_q', vec2(-0.1, 34), true, missing > 0 or not data.bracketSize or comp.busy()) then
     comp.closeQualifying(data.bracketSize, data.bracketByes)
   end
 end
