@@ -20,6 +20,7 @@ local compOverlay = import('ui/comp_overlay')
 local adminPlayers = import('ui/admin_players')
 local adminWarning = import('ui/admin_warning')
 local adminConfirm = import('ui/admin_confirm')
+local welcome = import('ui/welcome')
 
 function script.update(dt)
   local sim = ac.getSim()
@@ -60,6 +61,7 @@ function script.drawUI(dt)
     core.state.open = not core.state.open
   end
   if core.state.open then menu.drawWindow() end
+  welcome.draw() -- bienvenida al entrar (una vez por sesion)
   voteWindow.draw()
   changeNotice.draw()
   ghostHud.draw()
