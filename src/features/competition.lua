@@ -72,6 +72,14 @@ function M.phase()
   return data.state and data.state.phase or 'none'
 end
 
+-- Nombres de las fases en orden, para el indicador de pasos.
+function M.phaseNames()
+  return {
+    I18N.get('comp.phase_registration'), I18N.get('comp.phase_qualifying'),
+    I18N.get('comp.phase_bracket'), I18N.get('comp.podium_title'),
+  }
+end
+
 function M.active()
   local p = M.phase()
   return p == 'registration' or p == 'qualifying' or p == 'bracket'

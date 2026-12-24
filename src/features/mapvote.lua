@@ -18,7 +18,7 @@ local mapvote = {
   status = nil, statusError = nil,
   filter = '', selected = nil,
   pollTimer = 0, myVote = nil, myVoteFor = nil,
-  change = nil, -- { name, kind = 'track' | 'preset' | nil, endsAt } cambio en marcha (ui/change_notice)
+  change = nil, -- { name, kind = 'track' | 'preset' | nil, endsAt, total } cambio en marcha (ui/change_notice)
 }
 M.data = mapvote
 
@@ -40,13 +40,105 @@ local function updateChange(status)
   if not status then return end
   if not status.changing then mapvote.change = nil return end
   if not status.changingTo then return end
-  local endsAt = os.clock() + (status.changeInSeconds or 0)
+  local total = status.changeInSeconds or 0
+  local endsAt = os.clock() + total
   local previous = mapvote.change
   -- El servidor redondea a segundos: no mover la cuenta atras por diferencias pequenas.
   if previous and previous.name == status.changingTo and math.abs(previous.endsAt - endsAt) < 2 then
-    endsAt = previous.endsAt
+    endsAt, total = previous.endsAt, previous.total
   end
-  mapvote.change = { name = status.changingTo, kind = status.changeKind, endsAt = endsAt }
+  mapvote.change = { name = status.changingTo, kind = status.changeKind, endsAt = endsAt, total = total }
+end
+
+-- ------------------------------------------------------------------ nombres
+-- Si un circuito no tiene nombre propio, el servidor pone su carpeta delante del layout
+-- ("sr_shadowvalley - Shadow Valley"). La carpeta no le dice nada al jugador: se quita.
+function M.cleanName(name)
+  name = tostring(name or '')
+  return name:match('^[%w%.]*_[%w_%.]* %- (.+)$') or name
+end
+
+local function trim(s)
+  return (s:gsub('^%s+', ''):gsub('%s+$', ''))
+end
+
+-- Principio comun a todos los nombres, sin partir palabras
+local function commonPrefix(names)
+  local prefix = names[1] or ''
+  for i = 2, #names do
+    local n, j = names[i], 0
+    while j < #prefix and j < #n and prefix:byte(j + 1) == n:byte(j + 1) do j = j + 1 end
+    prefix = prefix:sub(1, j)
+  end
+  local WORD = '[%w\128-\255]'
+  local splitsWord = false
+  for _, n in ipairs(names) do
+    if n:sub(#prefix + 1, #prefix + 1):match(WORD) then splitsWord = true end
+  end
+  if splitsWord and prefix:match(WORD .. '$') then prefix = prefix:match('^(.*[%s%-%[%(])') or '' end
+  return trim((prefix:gsub('[%s%-%[%(]+$', '')))
+end
+
+-- Nombre corto del layout dentro de su circuito ("Ebisu - North" -> "North"); nil si es el principal.
+local function layoutLabel(entry, name, groupName)
+  if entry.layout == '' or name:lower() == groupName:lower() then return nil end
+  if groupName ~= '' and name:lower():sub(1, #groupName) == groupName:lower() then
+    local rest = trim(name:sub(#groupName + 1):gsub('^[%s%-:]+', ''))
+    rest = rest:match('^%[(.*)%]$') or rest:match('^%(([^()]*)%)$') or rest
+    if rest ~= '' then return rest end
+  end
+  return name
+end
+
+local function buildGroups(tracks)
+  local byTrack, list = {}, {}
+  for _, e in ipairs(tracks) do
+    local key = e.track or e.name
+    local g = byTrack[key]
+    if not g then
+      g = { key = key, entries = {} }
+      byTrack[key] = g
+      list[#list + 1] = g
+    end
+    g.entries[#g.entries + 1] = e
+  end
+  for _, g in ipairs(list) do
+    local name
+    for _, e in ipairs(g.entries) do
+      if e.layout == '' then name = M.cleanName(e.name) break end
+    end
+    if not name and #g.entries > 1 then
+      local names = {}
+      for i, e in ipairs(g.entries) do names[i] = M.cleanName(e.name) end
+      name = commonPrefix(names)
+      if #name < 3 then name = nil end
+    end
+    g.name = name or (#g.entries == 1 and M.cleanName(g.entries[1].name)) or tostring(g.key)
+    g.lname = string.lower(g.name)
+    for _, e in ipairs(g.entries) do
+      local clean = M.cleanName(e.name)
+      e.label = #g.entries > 1 and layoutLabel(e, clean, g.name) or nil -- nil = trazado principal
+      e.groupName = g.name
+      e.lname = string.lower(clean)
+    end
+    -- El trazado principal primero, el resto en orden alfabetico
+    table.sort(g.entries, function(a, b)
+      if (a.label == nil) ~= (b.label == nil) then return a.label == nil end
+      return string.lower(a.label or a.lname) < string.lower(b.label or b.lname)
+    end)
+  end
+  table.sort(list, function(a, b) return a.lname < b.lname end)
+  return list
+end
+
+-- Circuitos con sus trazados: { key, name, lname, entries }. Se recalcula solo si cambia la lista.
+local groupsCache, groupsSource = nil, nil
+function M.groups()
+  if groupsSource ~= mapvote.tracks then
+    groupsSource = mapvote.tracks
+    groupsCache = buildGroups(mapvote.tracks or {})
+  end
+  return groupsCache or {}
 end
 
 local function pollStatus()

@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-24 01:48).
+-- GENERADO EL (2026-12-24 19:07).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -73,7 +73,7 @@ end
 local storedSettings = ac.storage({
   language = 'en',
   accentIndex = 5, -- rojo (T.DEFAULT_ACCENT)
-  bgAlpha = 0.5,
+  bgAlpha = 0.92,
   closeOnGas = false,
   posX = 0.5,
   posY = 0.5,
@@ -91,7 +91,7 @@ end
 local function normalizedAlpha(value)
   if type(value) ~= 'number' or value ~= value
       or value == math.huge or value == -math.huge then
-    return 0.5
+    return 0.92
   end
   return math.max(0.15, math.min(1, value)) -- minimo 15%: el fondo nunca es invisible
 end
@@ -113,10 +113,11 @@ M.state = {
   open = false,
   awaitingToggleKey = false,
   tab = 'car',            -- id de la pestana activa (ver ui/menu.lua)
+  carView = 'car',        -- dentro de la pestana 'car': 'car' (cambiar de coche) | 'skin'
   carID = nil,            -- id del coche elegido en la pestana 'car' (lista leida del servidor)
   message = '', messageTime = 0,
   savedPoint = nil,
-  typing = false,         -- un campo de puntos del juez esta activo (ver keyboardCaptured)
+  typing = false,         -- se esta escribiendo en un campo del menu (ver keyboardCaptured)
   -- Preferencias locales persistidas en CSP.
   settings = {
     language    = language, -- en | es; CSP Lua API does not expose a documented game-language getter.
@@ -141,6 +142,14 @@ function M.persistSettings()
 end
 
 M.persistSettings()
+
+-- Vuelve a la apariencia por defecto (color, opacidad y posicion). No toca idioma ni teclas.
+function M.resetAppearance()
+  local settings = M.state.settings
+  settings.accentIndex, settings.bgAlpha = 5, 0.92
+  settings.posX, settings.posY = 0.5, 0.5
+  M.persistSettings()
+end
 
 function M.toggleKeyIndex()
   for _, candidate in ipairs(toggleKeyCandidates) do
@@ -376,6 +385,27 @@ function M.preview(carID)
   return cached.path, cached.badge
 end
 
+-- Nombre visible de un coche a partir de su carpeta: el de la lista del servidor, el que da AC si
+-- alguien lo lleva en pista o, si no se conoce, la propia carpeta.
+local nameCache = {}
+function M.displayName(carID)
+  if type(carID) ~= 'string' then return '' end
+  if nameCache[carID] then return nameCache[carID] end
+  local name
+  for _, car in ipairs(state.list) do
+    if car.id == carID then name = car.name end
+  end
+  if not name then
+    pcall(function()
+      for i = 0, ac.getSim().carsCount - 1 do
+        if ac.getCarID(i) == carID then name = ac.getCarName(i) break end
+      end
+    end)
+  end
+  if name and name ~= '' then nameCache[carID] = name return name end
+  return carID
+end
+
 function M.changeCar(carID)
   if not carID or carID == '' then
     core.notify(I18N.get('car.invalid'))
@@ -472,6 +502,14 @@ end
 
 function M.phase()
   return data.state and data.state.phase or 'none'
+end
+
+-- Nombres de las fases en orden, para el indicador de pasos.
+function M.phaseNames()
+  return {
+    I18N.get('comp.phase_registration'), I18N.get('comp.phase_qualifying'),
+    I18N.get('comp.phase_bracket'), I18N.get('comp.podium_title'),
+  }
 end
 
 function M.active()
@@ -1123,7 +1161,7 @@ local mapvote = {
   status = nil, statusError = nil,
   filter = '', selected = nil,
   pollTimer = 0, myVote = nil, myVoteFor = nil,
-  change = nil, -- { name, kind = 'track' | 'preset' | nil, endsAt } cambio en marcha (ui/change_notice)
+  change = nil, -- { name, kind = 'track' | 'preset' | nil, endsAt, total } cambio en marcha (ui/change_notice)
 }
 M.data = mapvote
 
@@ -1145,13 +1183,105 @@ local function updateChange(status)
   if not status then return end
   if not status.changing then mapvote.change = nil return end
   if not status.changingTo then return end
-  local endsAt = os.clock() + (status.changeInSeconds or 0)
+  local total = status.changeInSeconds or 0
+  local endsAt = os.clock() + total
   local previous = mapvote.change
   -- El servidor redondea a segundos: no mover la cuenta atras por diferencias pequenas.
   if previous and previous.name == status.changingTo and math.abs(previous.endsAt - endsAt) < 2 then
-    endsAt = previous.endsAt
+    endsAt, total = previous.endsAt, previous.total
   end
-  mapvote.change = { name = status.changingTo, kind = status.changeKind, endsAt = endsAt }
+  mapvote.change = { name = status.changingTo, kind = status.changeKind, endsAt = endsAt, total = total }
+end
+
+-- ------------------------------------------------------------------ nombres
+-- Si un circuito no tiene nombre propio, el servidor pone su carpeta delante del layout
+-- ("sr_shadowvalley - Shadow Valley"). La carpeta no le dice nada al jugador: se quita.
+function M.cleanName(name)
+  name = tostring(name or '')
+  return name:match('^[%w%.]*_[%w_%.]* %- (.+)$') or name
+end
+
+local function trim(s)
+  return (s:gsub('^%s+', ''):gsub('%s+$', ''))
+end
+
+-- Principio comun a todos los nombres, sin partir palabras
+local function commonPrefix(names)
+  local prefix = names[1] or ''
+  for i = 2, #names do
+    local n, j = names[i], 0
+    while j < #prefix and j < #n and prefix:byte(j + 1) == n:byte(j + 1) do j = j + 1 end
+    prefix = prefix:sub(1, j)
+  end
+  local WORD = '[%w\128-\255]'
+  local splitsWord = false
+  for _, n in ipairs(names) do
+    if n:sub(#prefix + 1, #prefix + 1):match(WORD) then splitsWord = true end
+  end
+  if splitsWord and prefix:match(WORD .. '$') then prefix = prefix:match('^(.*[%s%-%[%(])') or '' end
+  return trim((prefix:gsub('[%s%-%[%(]+$', '')))
+end
+
+-- Nombre corto del layout dentro de su circuito ("Ebisu - North" -> "North"); nil si es el principal.
+local function layoutLabel(entry, name, groupName)
+  if entry.layout == '' or name:lower() == groupName:lower() then return nil end
+  if groupName ~= '' and name:lower():sub(1, #groupName) == groupName:lower() then
+    local rest = trim(name:sub(#groupName + 1):gsub('^[%s%-:]+', ''))
+    rest = rest:match('^%[(.*)%]$') or rest:match('^%(([^()]*)%)$') or rest
+    if rest ~= '' then return rest end
+  end
+  return name
+end
+
+local function buildGroups(tracks)
+  local byTrack, list = {}, {}
+  for _, e in ipairs(tracks) do
+    local key = e.track or e.name
+    local g = byTrack[key]
+    if not g then
+      g = { key = key, entries = {} }
+      byTrack[key] = g
+      list[#list + 1] = g
+    end
+    g.entries[#g.entries + 1] = e
+  end
+  for _, g in ipairs(list) do
+    local name
+    for _, e in ipairs(g.entries) do
+      if e.layout == '' then name = M.cleanName(e.name) break end
+    end
+    if not name and #g.entries > 1 then
+      local names = {}
+      for i, e in ipairs(g.entries) do names[i] = M.cleanName(e.name) end
+      name = commonPrefix(names)
+      if #name < 3 then name = nil end
+    end
+    g.name = name or (#g.entries == 1 and M.cleanName(g.entries[1].name)) or tostring(g.key)
+    g.lname = string.lower(g.name)
+    for _, e in ipairs(g.entries) do
+      local clean = M.cleanName(e.name)
+      e.label = #g.entries > 1 and layoutLabel(e, clean, g.name) or nil -- nil = trazado principal
+      e.groupName = g.name
+      e.lname = string.lower(clean)
+    end
+    -- El trazado principal primero, el resto en orden alfabetico
+    table.sort(g.entries, function(a, b)
+      if (a.label == nil) ~= (b.label == nil) then return a.label == nil end
+      return string.lower(a.label or a.lname) < string.lower(b.label or b.lname)
+    end)
+  end
+  table.sort(list, function(a, b) return a.lname < b.lname end)
+  return list
+end
+
+-- Circuitos con sus trazados: { key, name, lname, entries }. Se recalcula solo si cambia la lista.
+local groupsCache, groupsSource = nil, nil
+function M.groups()
+  if groupsSource ~= mapvote.tracks then
+    groupsSource = mapvote.tracks
+    groupsCache = buildGroups(mapvote.tracks or {})
+  end
+  return groupsCache or {}
 end
 
 local function pollStatus()
@@ -1372,6 +1502,7 @@ end
 -- ===== modulo: features/skin (src/features/skin.lua) =====
 __modules['features/skin'] = function()
 -- Skins locales: descubrimiento y aplicacion (solo cliente).
+local core = import('core')
 local I18N = import('i18n')
 local M = {}
 
@@ -1387,7 +1518,8 @@ M.state = {
   carID = nil,
   skins = {},
   selected = 1,
-  message = '',
+  applied = nil, -- id de la skin que lleva puesta el coche en este cliente
+  filter = '',
 }
 
 local function loadLocalSkins(carID)
@@ -1445,16 +1577,19 @@ function M.refresh()
   local st = M.state
   local carID = ac.getCarID(0)
 
+  -- Coche nuevo: lleva la skin oficial hasta que se aplique otra. Al recargar se conserva la aplicada.
+  if st.carID ~= carID then
+    st.applied = ac.getCarSkinID(0)
+    st.filter = ''
+  end
   st.carID = carID
   st.skins = loadLocalSkins(carID)
   st.selected = 1
-  st.message = ''
 
-  -- Seleccionar inicialmente la skin oficial del coche.
-  local currentSkinID = ac.getCarSkinID(0)
+  -- Seleccionar inicialmente la que lleva puesta.
 
   for i, skin in ipairs(st.skins) do
-    if skin.id == currentSkinID then
+    if skin.id == st.applied then
       st.selected = i
       break
     end
@@ -1464,7 +1599,7 @@ end
 function M.apply(skin)
   if type(skin) ~= 'table' or type(skin.id) ~= 'string'
       or type(skin.label) ~= 'string' then
-    M.state.message = I18N.get('skin.invalid')
+    core.notify(I18N.get('skin.invalid'))
     return false
   end
 
@@ -1506,9 +1641,10 @@ function M.apply(skin)
   end)
 
   if ok then
-    M.state.message = I18N.get('skin.local_applied', skin.label)
+    M.state.applied = skin.id
+    core.notify(I18N.get('skin.local_applied', skin.label))
   else
-    M.state.message = I18N.get('skin.apply_error', tostring(err))
+    core.notify(I18N.get('skin.apply_error', tostring(err)))
   end
   return ok
 end
@@ -2189,178 +2325,167 @@ local strings = {
     ['color.orange'] = 'Orange',
     ['color.blue'] = 'Blue',
     ['color.red'] = 'Red',
-    ['tab.car'] = 'Car',
-    ['tab.skin'] = 'Skin',
+
+    ['nav.drive'] = 'Drive',
+    ['nav.server'] = 'Server',
+
+    ['menu.close'] = 'Close',
+    ['menu.driver'] = '%d driver',
+    ['menu.drivers'] = '%d drivers',
+
+    ['tab.car'] = 'Car and skin',
     ['tab.track'] = 'Track',
     ['tab.layouts'] = 'Layouts',
-    ['tab.teleport'] = 'TP',
+    ['tab.teleport'] = 'Teleport',
     ['tab.settings'] = 'Settings',
     ['tab.admin'] = 'Admin',
-    ['menu.footer'] = '[%s] to open/close | ClippingPoint Menu by Water',
+    ['tab.ghost'] = 'Ghost',
+    ['tab.spectate'] = 'Spectate',
+    ['tab.competition'] = 'Competition',
+
     ['welcome.title'] = 'Welcome to',
-    ['welcome.key'] = 'Press [%s] to open the menu',
-    ['car.title'] = 'Car',
-    ['car.loading'] = 'Loading available cars...',
-    ['car.server_error'] = 'Could not reach the server.',
-    ['common.retry'] = 'RETRY',
-    ['plugin.connection_warning'] = 'Cannot connect to the ClippingPoint server plugin. It may not be installed or enabled on this server.',
-    ['plugin.retry'] = 'RETRY CONNECTION',
+    ['welcome.key'] = 'Press %s to open the menu',
+    ['welcome.note'] = 'Cars, skins, tracks and more, without leaving the track',
+
+    ['common.retry'] = 'Retry',
     ['common.unavailable'] = 'unavailable',
-    ['common.sent'] = 'Sent: %s',
+    ['common.loading'] = 'Loading...',
+    ['common.cancel'] = 'Cancel',
+    ['common.change'] = 'Change',
+    ['common.decimal'] = '.',
+    ['common.no_results'] = 'No results.',
+    ['common.reload'] = 'Reload the list',
+    ['common.works_closed'] = 'Works with the menu closed',
+
+    ['plugin.connection_warning'] = 'Cannot connect to the ClippingPoint server plugin. It may not be installed or enabled on this server.',
+
+    ['car.title'] = 'Server cars',
+    ['car.loading'] = 'Loading available cars...',
     ['car.empty'] = 'The server has no cars configured in its entry list.',
-    ['car.free'] = '%s  (%d/%d free)##car_%s',
-    ['car.reload'] = 'RELOAD LIST',
-    ['car.reconnect_note'] = 'Changing car reconnects you to the server.',
-    ['car.current'] = 'Current car: %s',
-    ['car.count'] = 'Available cars: %d',
-    ['car.apply'] = 'APPLY  (reconnects)',
-    ['car.no_slots'] = 'That car has no free slots right now.',
+    ['car.free'] = '%d of %d free',
+    ['car.reconnect_note'] = 'Reconnects you to the server',
+    ['car.count'] = '%d models',
+    ['car.apply'] = 'Switch to this car',
+    ['car.no_slots'] = 'No free slots left',
     ['car.list_error'] = 'Car list: %s',
     ['car.invalid'] = 'Could not change car: invalid selection.',
     ['car.change_error'] = 'Car change',
-    ['skin.title'] = 'Change skin',
-    ['skin.local_only'] = 'This change is only visible to you; it does not affect the server.',
-    ['skin.car'] = 'Car: %s',
-    ['skin.not_found'] = 'No skin folders found.',
-    ['skin.check_path'] = 'Check the local car folder.',
-    ['skin.reload'] = 'RELOAD SKINS',
-    ['skin.count'] = 'Local skins: %d',
-    ['skin.reload_list'] = 'RELOAD LIST',
-    ['skin.apply'] = 'APPLY SKIN',
+    ['car.view_car'] = 'Change car',
+    ['car.view_skin'] = 'Change skin',
+    ['car.count_one'] = '1 model',
+    ['car.full'] = 'Full',
+    ['car.yours'] = 'Your car',
+    ['car.pick'] = 'Pick a car',
+
+    ['skin.title'] = 'Skins for your %s',
+    ['skin.local_only'] = 'Only you see the change',
+    ['skin.not_found'] = 'No skins found for this car. Check that it is installed in your Assetto Corsa folder.',
+    ['skin.apply'] = 'Apply skin',
     ['skin.invalid'] = 'Could not apply skin: invalid skin.',
-    ['skin.local_applied'] = 'Skin applied locally (only visible to you): %s',
+    ['skin.local_applied'] = 'Skin applied: %s. Only you can see it.',
     ['skin.apply_error'] = 'Error applying skin: %s',
     ['skin.folder_missing'] = 'Local skin folder not found.',
     ['skin.textures_missing'] = 'The folder contains no supported textures.',
     ['skin.car_missing'] = 'Local car not found.',
     ['skin.unsupported'] = 'This CSP version does not support local skin changes.',
     ['skin.reset_unsupported'] = 'This CSP version does not support resetting the local skin.',
-    ['track.current'] = 'Current track',
-    ['track.connection_error'] = 'No connection to server: %s',
-    ['common.loading'] = 'Loading...',
-    ['track.changing'] = 'Track change in progress',
-    ['track.changing_preset'] = 'Preset change in progress',
-    ['change.track'] = 'Changing track to',
-    ['change.preset'] = 'Changing preset to',
+    ['skin.filter'] = 'Search %d skins',
+    ['skin.applied'] = 'In use',
+    ['skin.apply_note'] = 'Applied instantly, no reconnect',
+
+    ['track.changing'] = 'Changing track',
+    ['track.changing_preset'] = 'Changing preset',
+    ['track.restart'] = 'The server restarts in %d s. Rejoin the server.',
+    ['track.vote_active'] = 'Vote in progress',
+    ['track.proposer'] = 'Proposed by %s',
+    ['track.action_error'] = 'Could not send track vote action: %s',
+    ['track.yes'] = 'In favor',
+    ['track.no'] = 'Against',
+    ['track.propose_title'] = 'Propose another track',
+    ['track.cooldown'] = 'You can propose again in %d s',
+    ['track.loading_list'] = 'Loading track list...',
+    ['track.filter_hint'] = 'Search tracks',
+    ['track.more_results'] = 'More results: refine your search.',
+    ['track.default_layout'] = 'Main',
+    ['track.propose'] = 'Propose and vote',
+    ['track.already_current'] = 'You are already on this track',
+    ['track.list_error'] = 'Track list: %s',
+    ['track.propose_hint'] = 'Connected drivers vote on the change',
+    ['track.layout_count'] = '%d layouts',
+    ['track.layout_count_one'] = '%d layout',
+    ['track.here'] = 'You are here',
+    ['track.pick'] = 'Pick a track',
+    ['track.restart_note'] = 'If approved, the server restarts',
+    ['track.you_are_at'] = 'You are now at %s',
+    ['track.vote_question'] = 'Change to %s?',
+    ['track.seconds'] = '%d s',
+    ['track.votes_needed'] = 'of %d votes needed',
+    ['track.votes_against'] = '%d against',
+    ['track.wait_vote'] = 'You can propose another track when this vote ends.',
+
+    ['change.track'] = 'Track change',
+    ['change.preset'] = 'Preset change',
     ['change.generic'] = 'Server changing to',
-    ['change.countdown'] = 'The server restarts in %d s.',
     ['change.now'] = 'The server is restarting...',
     ['change.track_hint'] = 'If you are not reconnected automatically, rejoin the server.',
     ['change.preset_hint'] = 'You will be disconnected: rejoin through Content Manager and choose a car.',
-    ['track.restart'] = 'The server restarts in %d s. Rejoin the server.',
-    ['track.vote_active'] = 'Vote in progress',
-    ['track.vote_counts'] = 'Yes: %d  |  No: %d  |  %d needed',
-    ['track.proposer'] = 'Proposed by: %s',
-    ['track.votes'] = 'Yes: %d of %d required  |  Connected: %d',
-    ['track.time_left'] = 'Time remaining: %d s',
-    ['track.action_error'] = 'Could not send track vote action: %s',
-    ['track.yes'] = 'YES',
-    ['track.no'] = 'NO',
-    ['track.propose_title'] = 'Propose track change',
-    ['track.cooldown'] = 'You can start another vote in %d s',
-    ['track.loading_list'] = 'Loading track list...',
-    ['track.load_error'] = 'Could not load the track list.',
-    ['track.filter_hint'] = 'Type above to filter tracks.',
-    ['track.more_results'] = 'More results: refine your filter.',
-    ['track.no_results'] = 'No results.',
-    ['track.default_layout'] = 'Default',
-    ['track.propose'] = 'PROPOSE CHANGE',
-    ['track.already_current'] = 'You are already on this track.',
-    ['track.reload'] = 'Reload list',
-    ['track.list_error'] = 'Track list: %s',
-    ['layouts.title'] = 'Drift layouts: %s',
-    ['layouts.browser_hint'] = 'These Lua layouts are for DriftZonesEditor. The browser controls where downloads are saved; enable “Ask where to save each file” to choose a folder.',
-    ['layouts.browser_path'] = 'Example destination folder: %s',
+    ['change.generic_hint'] = 'The server is about to restart.',
+
+    ['layouts.title'] = 'Layouts for %s',
     ['layouts.track_unavailable'] = 'Could not determine the current track from the server.',
     ['layouts.loading'] = 'Loading layouts for this track...',
     ['layouts.load_error'] = 'Could not load layouts: %s',
     ['layouts.load_error_short'] = 'Could not load the layout list.',
     ['layouts.empty'] = 'No layouts are available for this track.',
-    ['layouts.download'] = 'OPEN LAYOUT DOWNLOAD',
-    ['layouts.browser_opened'] = 'Requested %s in your browser. Example destination folder: %s',
+    ['layouts.download'] = 'Download',
+    ['layouts.browser_opened'] = 'Download opened in your browser: %s. Save it in %s',
     ['layouts.open_unsupported'] = 'This CSP script context cannot open an external browser.',
     ['layouts.open_rejected'] = 'CSP rejected the request to open the browser.',
     ['layouts.open_error'] = 'Could not open the layout download: %s',
-    ['layouts.reload'] = 'Reload list',
-    ['teleport.title'] = 'Respawn / TP',
-    ['teleport.save'] = 'Save current point',
-    ['teleport.return'] = 'Return to saved point',
+    ['layouts.hint'] = 'Drift zones for DriftZonesEditor',
+    ['layouts.how'] = 'How to install it',
+    ['layouts.step_1'] = 'Press Download: your browser opens.',
+    ['layouts.step_2'] = 'Save the file in this game folder:',
+    ['layouts.pick'] = 'Pick a layout',
+    ['layouts.pick_note'] = 'Downloads through your browser',
+
+    ['teleport.save'] = 'Save point here',
+    ['teleport.return'] = 'Return to point',
     ['teleport.pits'] = 'Go to pits',
-    ['teleport.button_title'] = 'Return button',
-    ['teleport.assign_hint'] = 'Assign a key or button to return to the saved point.',
-    ['teleport.assigned'] = 'Assigned to: %s',
-    ['teleport.unassigned'] = 'Not assigned: click the box, then press a key/button.',
     ['teleport.save_error'] = 'Could not save the point',
     ['teleport.saved'] = 'Point saved',
     ['teleport.no_point'] = 'No saved point',
     ['teleport.action_error'] = 'Teleport',
     ['teleport.pits_error'] = 'Teleport to pits',
-    ['admin.description'] = 'Admin actions (requires signing in with /admin).',
-    ['admin.cancel'] = 'Cancel current vote / track change',
-    ['admin.reload'] = 'Reload track list',
-    ['admin.send_error'] = 'Could not send: %s',
-    ['admin.presets'] = 'Server presets',
-    ['admin.presets_description'] = 'Choose a preset to switch the server car lineup and restart.',
-    ['admin.presets_loading'] = 'Loading server presets...',
-    ['admin.presets_load_error'] = 'Could not load presets: %s',
-    ['admin.presets_error'] = 'Preset list: %s',
-    ['admin.presets_empty'] = 'No server presets were found.',
-    ['admin.preset_current'] = 'current',
-    ['admin.preset_apply'] = 'CHANGE PRESET & RESTART',
-    ['admin.preset_sent'] = 'Preset change requested. The server will announce the restart.',
-    ['admin.preset_send_error'] = 'Could not request preset change: %s',
-    ['players.manage'] = 'MANAGE PLAYERS',
-    ['players.title'] = 'Players (%d)',
-    ['players.you'] = 'you',
-    ['players.watch'] = 'Spectate',
-    ['players.unwatch'] = 'Stop spectating',
-    ['players.warn'] = 'Warn',
-    ['players.kick'] = 'Kick',
-    ['players.ban'] = 'Ban permanently',
-    ['players.confirm_title'] = 'Confirm action',
-    ['players.confirm_kick'] = 'Do you want to kick %s?',
-    ['players.confirm_ban'] = 'Do you want to ban %s?',
-    ['players.confirm'] = 'CONFIRM',
-    ['players.cancel'] = 'CANCEL',
-    ['players.reason_blocking'] = 'Blocking the track',
-    ['players.reason_behaviour'] = 'Inappropriate behaviour',
-    ['players.custom_hint'] = 'Write another message...',
-    ['players.send'] = 'SEND',
-    ['players.gone'] = '%s is no longer on the server.',
-    ['players.send_error'] = 'Could not send the action: %s',
-    ['players.warning_title'] = 'Warning from an administrator',
-    ['players.warning_hint'] = 'Only you can see this message.',
-    ['settings.general'] = 'General',
-    ['settings.appearance'] = 'Appearance',
-    ['tab.ghost'] = 'Ghost',
-    ['ghost.record_title'] = 'Record a lap',
-    ['ghost.record_hint'] = 'Drive one clean lap. The key below also starts and stops it with the menu closed.',
-    ['ghost.start'] = 'START RECORDING',
-    ['ghost.stop'] = 'STOP',
+    ['teleport.point'] = 'Your respawn point',
+    ['teleport.has_point'] = 'Saved',
+    ['teleport.no_point_pill'] = 'Not saved',
+    ['teleport.save_new'] = 'Save a new point here',
+    ['teleport.key'] = 'Key to return to the point',
+    ['teleport.pits_title'] = 'Pits',
+    ['teleport.pits_note'] = 'Sends your car to the pits',
+
+    ['ghost.start'] = 'Record lap',
+    ['ghost.stop'] = 'Stop',
     ['ghost.confirm_title'] = 'Save this lap?',
-    ['ghost.confirm_text'] = 'Recorded lap: %s (standing start trimmed to 1 s). Save it to the server or discard it.',
-    ['ghost.confirm_save'] = 'SAVE',
-    ['ghost.confirm_discard'] = 'DISCARD',
-    ['ghost.pending'] = 'Recorded lap waiting for confirmation: %s',
-    ['ghost.cancel'] = 'CANCEL',
+    ['ghost.confirm_text'] = 'The standing start was trimmed to 1 s.',
+    ['ghost.confirm_save'] = 'Save',
+    ['ghost.confirm_discard'] = 'Discard',
+    ['ghost.pending'] = 'Unsaved lap: %s',
     ['ghost.recording'] = 'Recording: %s',
-    ['ghost.button_title'] = 'Record / stop key',
-    ['ghost.button_hint'] = 'Assign a key or button to start and stop a recording without opening the menu.',
-    ['ghost.active_title'] = 'Loaded ghost',
-    ['ghost.active'] = '%s · %s · %s',
-    ['ghost.none'] = 'No ghost loaded. Load a saved lap to race against it.',
-    ['ghost.unload'] = 'REMOVE GHOST',
-    ['ghost.saved_title'] = 'Saved laps (this track)',
-    ['ghost.empty'] = 'No saved laps for this track and layout yet.',
-    ['ghost.loaded'] = 'loaded',
-    ['ghost.load'] = 'LOAD',
-    ['ghost.delete'] = 'DELETE',
-    ['ghost.confirm_delete'] = 'CONFIRM DELETE',
-    ['ghost.reload'] = 'Reload list',
+    ['ghost.active'] = 'On track: %s',
+    ['ghost.none'] = 'No ghost on track.',
+    ['ghost.unload'] = 'Remove',
+    ['ghost.saved_title'] = 'Saved laps on this track',
+    ['ghost.empty'] = 'No saved laps on this track yet.',
+    ['ghost.loaded'] = 'On track',
+    ['ghost.load'] = 'Race against it',
+    ['ghost.delete'] = 'Delete',
+    ['ghost.confirm_delete'] = 'Delete?',
     ['ghost.list_error'] = 'Saved laps: %s',
     ['ghost.action_error'] = 'Could not send ghost action: %s',
     ['ghost.saved'] = 'Lap saved (%s). Load it to race against it.',
-    ['ghost.hud_rec'] = 'REC %s',
+    ['ghost.hud_rec'] = 'Recording',
     ['ghost.err.1'] = 'Ghosts are for administrators only.',
     ['ghost.err.2'] = 'Connect with a car before recording.',
     ['ghost.err.3'] = 'A lap is already being recorded.',
@@ -2369,139 +2494,125 @@ local strings = {
     ['ghost.err.6'] = 'That lap no longer exists on this track.',
     ['ghost.err.7'] = 'Nothing is being recorded.',
     ['ghost.err.8'] = 'There is no recorded lap waiting to be saved.',
-    ['settings.language'] = 'Language',
-    ['settings.accent'] = 'Accent color',
-    ['settings.accent_hint'] = 'Active buttons, borders and menu highlights.',
-    ['settings.transparency'] = 'Background transparency',
-    ['settings.opacity'] = 'Opacity: %.2f',
-    ['settings.position'] = 'On-screen position',
-    ['settings.position_hint'] = '0% = left/top edge, 100% = right/bottom edge.',
-    ['settings.toggle_key'] = 'Menu toggle key',
-    ['settings.toggle_key_change'] = 'CHANGE KEY  [%s]',
-    ['settings.toggle_key_prompt'] = 'Press a letter, number or F1–F12 to assign it.',
-    ['settings.toggle_key_cancel'] = 'CANCEL',
-    ['settings.toggle_key_saved'] = 'Menu toggle key set to %s.',
-    ['settings.close_gas'] = 'Close menu while accelerating',
-    ['tab.spectate'] = 'Spectate',
-    ['spectate.hint'] = 'Pick a driver and press WATCH to follow them with an overhead drone camera.',
-    ['spectate.watching'] = 'Watching: %s',
-    ['spectate.with'] = 'In frame with: %s',
-    ['spectate.stop'] = 'STOP SPECTATING',
-    ['spectate.show_title'] = 'Telemetry',
-    ['spectate.show_pedals'] = 'Pedals and handbrake',
-    ['spectate.show_wheel'] = 'Steering wheel',
-    ['spectate.camera_title'] = 'Drone camera',
-    ['spectate.height'] = 'Height',
-    ['spectate.pitch'] = 'Tilt (90° = straight down)',
-    ['spectate.players_title'] = 'Drivers',
+    ['ghost.hint'] = 'Record a lap and race against it',
+    ['ghost.also_key'] = 'Also with',
+    ['ghost.recorded_by'] = 'Recorded by %s',
+    ['ghost.pick'] = 'Pick a lap',
+    ['ghost.replaces'] = 'Replaces the current ghost',
+    ['ghost.appears'] = 'Shows up on track for everyone',
+    ['ghost.is_active'] = 'Already on track',
+
+    ['spectate.hint'] = 'Drone camera. Your car goes to the pits',
+    ['spectate.watching'] = 'Watching %s',
+    ['spectate.with'] = 'In frame with %s',
+    ['spectate.stop'] = 'Stop watching',
+    ['spectate.show_pedals'] = 'Show pedals',
+    ['spectate.show_wheel'] = 'Show steering wheel',
+    ['spectate.height'] = 'Camera height',
+    ['spectate.pitch'] = 'Tilt',
     ['spectate.empty'] = 'No other drivers on the server right now.',
-    ['spectate.live'] = 'watching',
-    ['spectate.start'] = 'WATCH',
-    ['spectate.companion_auto'] = 'SECOND CAR: AUTO',
-    ['spectate.companion_manual'] = 'SECOND CAR: PINNED',
-    ['spectate.pits_note'] = 'Your car is sent to the pits when you start spectating. Second car: auto picks the nearest car within 60 m; select a driver and press it to pin them.',
+    ['spectate.live'] = 'On camera',
+    ['spectate.start'] = 'Watch %s',
+    ['spectate.companion_auto'] = 'Nearest',
+    ['spectate.companion_manual'] = 'Choose',
+    ['spectate.pits_note'] = 'Your car will go to the pits',
     ['spectate.not_available'] = 'That driver is no longer available.',
     ['spectate.target_left'] = 'The driver you were watching left. Camera returned.',
     ['spectate.camera_error'] = 'Could not take control of the camera (%s). Using the chase camera.',
     ['spectate.camera_lost'] = 'Another script took the camera. Spectating stopped.',
-    ['spectate.hud_focus'] = 'Watch this driver',
-    ['spectate.hud_gas'] = 'THR',
-    ['spectate.hud_brake'] = 'BRK',
-    ['spectate.hud_clutch'] = 'CLU',
-    ['spectate.hud_handbrake'] = 'HB',
-    ['spectate.hud_gear'] = 'Gear %s',
-    ['spectate.hud_angle'] = 'Angle',
+    ['spectate.hud_focus'] = 'Watch',
+    ['spectate.hud_gas'] = 'Throttle',
+    ['spectate.hud_brake'] = 'Brake',
+    ['spectate.hud_clutch'] = 'Clutch',
+    ['spectate.hud_handbrake'] = 'Handbrk.',
+    ['spectate.hud_gear'] = 'gear',
+    ['spectate.hud_angle'] = 'angle',
     ['spectate.ghost_waiting'] = 'Ghost: waiting for the next run',
     ['spectate.ghost_note'] = 'This ghost run has no brake, clutch or handbrake data: they are only saved in runs recorded with the updated menu and server plugin.',
-    ['tab.competition'] = 'Competition',
+    ['spectate.title'] = 'Watch another driver',
+    ['spectate.on_camera'] = 'On camera',
+    ['spectate.second_car'] = 'Second car',
+    ['spectate.pin'] = 'Pin',
+    ['spectate.second_car_label'] = 'Second car in frame',
+    ['spectate.start_none'] = 'Watch',
+    ['spectate.pick'] = 'Pick a driver',
+
     ['comp.action_error'] = 'Could not send the competition action: %s',
     ['comp.none'] = 'There is no drift competition right now.',
     ['comp.create_hint'] = 'Open a competition: every driver gets an invitation. You will be the judge: registrations, qualifying scores, the bracket and the starts are run from the judge panel, which also works on top of the spectator camera.',
-    ['comp.create'] = 'CREATE COMPETITION',
-    ['comp.status'] = 'Stage: %s  ·  Judge: %s',
-    ['comp.phase_none'] = 'No competition',
+    ['comp.create'] = 'Create competition',
     ['comp.phase_registration'] = 'Registration',
     ['comp.phase_qualifying'] = 'Qualifying',
     ['comp.phase_bracket'] = 'Battles',
-    ['comp.phase_finished'] = 'Finished',
-    ['comp.open_panel'] = 'OPEN JUDGE PANEL',
-    ['comp.hide_panel'] = 'HIDE JUDGE PANEL',
-    ['comp.cancel'] = 'CANCEL COMPETITION',
-    ['comp.confirm_cancel'] = 'CLICK AGAIN TO CANCEL IT',
-    ['comp.key_title'] = 'Panel key',
-    ['comp.key_hint'] = 'Opens or hides the competition window even with the menu closed.',
-    ['comp.join'] = 'JOIN',
-    ['comp.decline'] = 'NO THANKS',
-    ['comp.leave'] = 'LEAVE COMPETITION',
-    ['comp.you_joined'] = 'You are registered. Wait for the judge to start qualifying.',
-    ['comp.you_declined'] = 'You declined the invitation. You can still join while registration is open.',
-    ['comp.your_rank'] = 'Your qualifying position: %d  (best run %s)',
-    ['comp.spectator'] = 'You are not taking part in this competition.',
+    ['comp.open_panel'] = 'Open judge panel',
+    ['comp.hide_panel'] = 'Hide panel',
+    ['comp.cancel'] = 'Cancel competition',
+    ['comp.confirm_cancel'] = 'Yes, cancel it',
+    ['comp.key_title'] = 'Open with the menu closed',
+    ['comp.join'] = 'Take part',
+    ['comp.decline'] = 'Not now',
+    ['comp.leave'] = 'Leave',
+    ['comp.you_joined'] = 'You are registered',
+    ['comp.you_declined'] = 'You said no, but you can still join',
+    ['comp.your_rank'] = 'You are in position %d',
+    ['comp.spectator'] = 'You are not taking part',
     ['comp.judge_offline'] = 'The judge is not connected.',
-    ['comp.take_over'] = 'TAKE OVER AS JUDGE',
-    ['comp.open_view'] = 'SHOW STANDINGS / BRACKET',
-    ['comp.hide_view'] = 'HIDE STANDINGS / BRACKET',
-    ['comp.standings'] = 'Qualifying standings',
-    ['comp.registered'] = 'Registered drivers (%d)',
+    ['comp.take_over'] = 'Become the judge',
+    ['comp.open_view'] = 'Show results',
+    ['comp.hide_view'] = 'Hide results',
+    ['comp.registered'] = '%d drivers registered',
     ['comp.no_entrants'] = 'No drivers yet.',
     ['comp.declined_list'] = 'Declined: %s',
-    ['comp.registration_hint'] = 'When everyone you need has joined, start qualifying: registration closes.',
-    ['comp.start_qualifying'] = 'START QUALIFYING',
-    ['comp.judge_title'] = 'Judge',
-    ['comp.on_start'] = 'AT THE START LINE',
-    ['comp.go'] = 'START',
-    ['comp.call'] = 'CALL',
-    ['comp.watch'] = 'Watch with the spectator camera',
-    ['comp.remove'] = 'Remove from the competition',
+    ['comp.registration_hint'] = 'Starting closes registration',
+    ['comp.start_qualifying'] = 'Start qualifying',
+    ['comp.judge_title'] = 'Judge panel',
+    ['comp.on_start'] = 'At the start',
+    ['comp.go'] = 'Give the start',
+    ['comp.call'] = 'Call',
+    ['comp.watch'] = 'Watch on camera',
+    ['comp.remove'] = 'Remove',
     ['comp.tie_up'] = 'Tie: move this driver up',
     ['comp.offline'] = '(offline)',
     ['comp.not_on_track'] = '%s is not on the server right now.',
-    ['comp.col_driver'] = 'DRIVER',
-    ['comp.col_run'] = 'RUN %d',
-    ['comp.col_best'] = 'BEST',
+    ['comp.col_driver'] = 'Driver',
+    ['comp.col_run'] = 'Run %d',
+    ['comp.col_best'] = 'Best',
     ['comp.score_invalid'] = 'Scores go from 0 to 100 (one decimal).',
-    ['comp.close_title'] = 'Close qualifying',
-    ['comp.mode_top'] = 'TOP N',
-    ['comp.mode_byes'] = 'BYES',
-    ['comp.top_n'] = 'TOP %d',
-    ['comp.top_hint'] = 'The last %d drivers of qualifying are out.',
-    ['comp.byes_hint'] = 'Byes: the best %d drivers go straight to the second round.',
-    ['comp.missing_scores'] = '%d drivers still need a score.',
-    ['comp.tied_hint'] = 'There are ties on both runs (highlighted): use the arrow to set the order.',
-    ['comp.close_qualifying'] = 'CLOSE QUALIFYING AND BUILD THE TOP %d',
-    ['comp.close_qualifying_none'] = 'CLOSE QUALIFYING',
+    ['comp.mode_byes'] = 'Byes',
+    ['comp.top_hint'] = 'The last %d are out',
+    ['comp.byes_hint'] = 'The best %d go straight through',
+    ['comp.close_qualifying'] = 'Build bracket',
     ['comp.round_top'] = 'Top %d',
     ['comp.round_quarter'] = 'Quarterfinals',
     ['comp.round_semi'] = 'Semifinals',
     ['comp.round_final'] = 'Final',
-    ['comp.round_third'] = '3rd place',
-    ['comp.bye'] = 'BYE',
+    ['comp.round_third'] = 'Third place',
+    ['comp.bye'] = 'Bye',
     ['comp.omt_badge'] = 'OMT %d',
-    ['comp.omt_count'] = 'One More Time x%d',
+    ['comp.omt_count'] = 'One More Time %d',
     ['comp.select_battle'] = 'Select a battle in the bracket.',
     ['comp.battle_waiting'] = 'Waiting for the previous battles.',
     ['comp.battle_won'] = 'Winner: %s',
     ['comp.bye_pass'] = '%s goes through (bye).',
-    ['comp.battle_order'] = 'Run 1: %s leads, %s chases. Run 2: swapped.',
-    ['comp.third_first'] = 'Run the battle for 3rd place before the final.',
-    ['comp.wins'] = '%s WINS',
-    ['comp.omt'] = 'OMT',
-    ['comp.close_competition'] = 'CLOSE COMPETITION',
-    ['comp.invite_title'] = 'Drift competition',
-    ['comp.invite_text'] = '%s has opened a drift competition. Do you want to take part?',
-    ['comp.lights_ready'] = 'GET READY',
-    ['comp.lights_go'] = 'GO!',
+    ['comp.battle_order'] = 'Run 1: %s leads. Run 2: %s leads',
+    ['comp.third_first'] = 'Run the third place battle first.',
+    ['comp.omt'] = 'Rerun (OMT)',
+    ['comp.close_competition'] = 'Close competition',
+    ['comp.invite_title'] = 'Will you take part?',
+    ['comp.invite_text'] = '%s has opened a drift competition.',
+    ['comp.lights_ready'] = 'Get ready',
+    ['comp.lights_go'] = 'Go!',
     ['comp.podium_title'] = 'Podium',
     ['comp.n_qualifying'] = 'Qualifying has started',
-    ['comp.n_called_you'] = 'YOU ARE CALLED TO THE START LINE',
+    ['comp.n_called_you'] = 'You are called to the start line',
     ['comp.n_called'] = '%s to the start line',
     ['comp.n_score'] = '%s · run %d: %s points',
     ['comp.n_bracket'] = 'Qualifying closed: the bracket is ready',
-    ['comp.n_battle'] = 'Battle: %s vs %s to the start line',
-    ['comp.n_battle_you_lead'] = 'YOUR BATTLE vs %s: TO THE START LINE (you lead run 1)',
-    ['comp.n_battle_you_chase'] = 'YOUR BATTLE vs %s: TO THE START LINE (you chase in run 1)',
+    ['comp.n_battle'] = 'Battle: %s against %s, to the start line',
+    ['comp.n_battle_you_lead'] = 'Your battle against %s: to the start, you lead',
+    ['comp.n_battle_you_chase'] = 'Your battle against %s: to the start, you chase',
     ['comp.n_winner'] = '%s beats %s',
-    ['comp.n_omt'] = 'ONE MORE TIME: %s vs %s',
+    ['comp.n_omt'] = 'One More Time: %s against %s',
     ['comp.n_cancelled'] = 'The competition has been cancelled',
     ['comp.n_judge'] = '%s is now the judge',
     ['comp.n_joined'] = '%s joined the competition',
@@ -2515,13 +2626,107 @@ local strings = {
     ['comp.err.5'] = 'Invalid value.',
     ['comp.err.6'] = 'A competition is already running.',
     ['comp.err.7'] = 'That battle is not ready (or nothing is called to the start line).',
-    ['comp.err.8'] = 'Run the battle for 3rd place before the final.',
+    ['comp.err.8'] = 'Run the third place battle first.',
     ['comp.err.9'] = 'Every driver needs both qualifying scores.',
     ['comp.err.10'] = 'Invalid bracket size for the number of drivers.',
     ['comp.err.11'] = 'The judge is still connected.',
     ['comp.err.12'] = 'The competition is full.',
     ['comp.err.13'] = 'At least 2 drivers are needed.',
     ['comp.err.14'] = 'The judge cannot be a driver of the competition.',
+    ['comp.heading'] = 'Drift competition',
+    ['comp.judge'] = 'Judge: %s',
+    ['comp.you_judge'] = 'You are the judge',
+    ['comp.you_judge_note'] = 'Scores, track calls and battles',
+    ['comp.keep'] = 'No',
+    ['comp.you_joined_note'] = 'Wait for qualifying to start',
+    ['comp.registration_open'] = 'Registration is open',
+    ['comp.your_best'] = 'Your best run: %s',
+    ['comp.spectator_note'] = 'You can follow the results',
+    ['comp.registered_one'] = '1 driver registered',
+    ['comp.registration_ready'] = 'Is everyone in?',
+    ['comp.watch_short'] = 'Watch',
+    ['comp.more'] = 'More actions',
+    ['comp.missing'] = '%d runs missing',
+    ['comp.missing_one'] = '1 run missing',
+    ['comp.missing_note'] = 'Score them to build the bracket',
+    ['comp.tied'] = 'There are ties',
+    ['comp.tied_note'] = 'Order them with the arrow',
+    ['comp.ready'] = 'All scored',
+    ['comp.ready_note'] = 'Every driver goes through',
+    ['comp.byes_none'] = 'No empty spots: no byes',
+    ['comp.to_be_decided'] = 'To be decided',
+    ['comp.versus'] = '%s against %s',
+    ['comp.watch_battle'] = 'Watch battle',
+    ['comp.call_battle'] = 'Call to the start',
+    ['comp.both_on_start'] = 'Both at the start',
+    ['comp.who_wins'] = 'Who wins?',
+    ['comp.finished'] = 'Competition finished',
+    ['comp.finished_note'] = 'Closing it removes it for everyone',
+    ['comp.leads'] = 'Leads',
+    ['comp.chases'] = 'Chases',
+
+    ['admin.cancel'] = 'Cancel vote',
+    ['admin.reload'] = 'Reload track list',
+    ['admin.send_error'] = 'Could not send: %s',
+    ['admin.presets'] = 'Server preset',
+    ['admin.presets_error'] = 'Preset list: %s',
+    ['admin.presets_empty'] = 'No server presets were found.',
+    ['admin.preset_current'] = 'Active',
+    ['admin.preset_apply'] = 'Switch and restart',
+    ['admin.preset_sent'] = 'Preset change requested. The server will announce the restart.',
+    ['admin.preset_send_error'] = 'Could not request preset change: %s',
+    ['admin.title'] = 'Manage server',
+    ['admin.players_note'] = 'Warn, kick or ban',
+    ['admin.tracks'] = 'Tracks',
+    ['admin.no_vote'] = 'No vote in progress',
+    ['admin.vote_active'] = 'Voting: %s',
+    ['admin.presets_note'] = 'Sets the available cars',
+    ['admin.preset_pick'] = 'Pick another preset',
+    ['admin.preset_pick_note'] = 'Changing it restarts the server',
+    ['admin.preset_change'] = 'Switch to “%s”',
+    ['admin.preset_kicks'] = 'Disconnects all %d drivers',
+    ['admin.preset_kicks_one'] = 'Disconnects you from the server',
+
+    ['players.manage'] = 'Manage %d players',
+    ['players.title'] = 'Players',
+    ['players.you'] = 'You',
+    ['players.watch'] = 'Spectate',
+    ['players.unwatch'] = 'Stop watching',
+    ['players.warn'] = 'Warn',
+    ['players.kick'] = 'Kick',
+    ['players.ban'] = 'Ban',
+    ['players.confirm_kick'] = 'Kick %s?',
+    ['players.confirm_ban'] = 'Ban %s?',
+    ['players.reason_blocking'] = 'Do not block the track',
+    ['players.reason_behaviour'] = 'Inappropriate behaviour',
+    ['players.custom_hint'] = 'Another message',
+    ['players.send'] = 'Send',
+    ['players.gone'] = '%s is no longer on the server.',
+    ['players.send_error'] = 'Could not send the action: %s',
+    ['players.warning_title'] = 'Notice from an administrator, only for you',
+    ['players.manage_one'] = 'Manage players',
+    ['players.close'] = 'Close window',
+    ['players.warned'] = 'Warning sent to %s.',
+    ['players.short_blocking'] = 'Blocking track',
+    ['players.short_behaviour'] = 'Behaviour',
+    ['players.confirm_kick_note'] = 'They will leave the server now, but can join again.',
+    ['players.confirm_ban_note'] = 'They will leave the server and will not be able to join again. To only remove them now, use Kick.',
+    ['players.do_kick'] = 'Kick %s',
+    ['players.do_ban'] = 'Ban %s',
+
+    ['settings.appearance'] = 'Appearance',
+    ['settings.language'] = 'Language',
+    ['settings.accent'] = 'Color',
+    ['settings.opacity'] = 'Background opacity',
+    ['settings.position'] = 'On-screen position',
+    ['settings.position_hint'] = 'Or drag the menu by its header',
+    ['settings.toggle_key'] = 'Key to open the menu',
+    ['settings.toggle_key_prompt'] = 'Press a letter, number or F1–F12 to assign it.',
+    ['settings.toggle_key_saved'] = 'Menu toggle key set to %s.',
+    ['settings.close_gas'] = 'Close the menu when accelerating',
+    ['settings.saved'] = 'Changes save automatically. ClippingPoint %s',
+    ['settings.reset'] = 'Reset',
+    ['settings.reset_hint'] = 'Original color, opacity and position',
   },
   es = {
     ['color.green'] = 'Verde',
@@ -2529,178 +2734,167 @@ local strings = {
     ['color.orange'] = 'Naranja',
     ['color.blue'] = 'Azul',
     ['color.red'] = 'Rojo',
-    ['tab.car'] = 'Coche',
-    ['tab.skin'] = 'Skin',
+
+    ['nav.drive'] = 'Conducir',
+    ['nav.server'] = 'Servidor',
+
+    ['menu.close'] = 'Cerrar',
+    ['menu.driver'] = '%d piloto',
+    ['menu.drivers'] = '%d pilotos',
+
+    ['tab.car'] = 'Coche y skin',
     ['tab.track'] = 'Circuito',
     ['tab.layouts'] = 'Layouts',
-    ['tab.teleport'] = 'TP',
+    ['tab.teleport'] = 'Teletransporte',
     ['tab.settings'] = 'Ajustes',
-    ['tab.admin'] = 'Admin',
-    ['menu.footer'] = '[%s] para abrir/cerrar | ClippingPoint Menu by Water',
+    ['tab.admin'] = 'Administrar',
+    ['tab.ghost'] = 'Fantasma',
+    ['tab.spectate'] = 'Espectador',
+    ['tab.competition'] = 'Competición',
+
     ['welcome.title'] = 'Bienvenido a',
-    ['welcome.key'] = 'Pulsa [%s] para abrir el menú',
-    ['car.title'] = 'Coche',
-    ['car.loading'] = 'Consultando coches disponibles...',
-    ['car.server_error'] = 'No se pudo consultar el servidor.',
-    ['common.retry'] = 'REINTENTAR',
-    ['plugin.connection_warning'] = 'No se puede conectar con el plugin de ClippingPoint del servidor. Puede que no esté instalado o habilitado.',
-    ['plugin.retry'] = 'REINTENTAR CONEXIÓN',
+    ['welcome.key'] = 'Pulsa %s para abrir el menú',
+    ['welcome.note'] = 'Coches, skins, circuitos y más, sin salir de la pista',
+
+    ['common.retry'] = 'Reintentar',
     ['common.unavailable'] = 'no disponible',
-    ['common.sent'] = 'Enviado: %s',
+    ['common.loading'] = 'Cargando...',
+    ['common.cancel'] = 'Cancelar',
+    ['common.change'] = 'Cambiar',
+    ['common.decimal'] = ',',
+    ['common.no_results'] = 'Sin resultados.',
+    ['common.reload'] = 'Recargar la lista',
+    ['common.works_closed'] = 'Funciona con el menú cerrado',
+
+    ['plugin.connection_warning'] = 'No se puede conectar con el plugin de ClippingPoint del servidor. Puede que no esté instalado o activado.',
+
+    ['car.title'] = 'Coches del servidor',
+    ['car.loading'] = 'Consultando los coches disponibles...',
     ['car.empty'] = 'El servidor no tiene coches configurados en el entry list.',
-    ['car.free'] = '%s  (%d/%d libres)##car_%s',
-    ['car.reload'] = 'RECARGAR LISTA',
-    ['car.reconnect_note'] = 'Cambiar de coche te reconecta al servidor.',
-    ['car.current'] = 'Coche actual: %s',
-    ['car.count'] = 'Coches disponibles: %d',
-    ['car.apply'] = 'APLICAR  (reconecta)',
-    ['car.no_slots'] = 'Ese coche no tiene plazas libres ahora mismo.',
+    ['car.free'] = '%d de %d libres',
+    ['car.reconnect_note'] = 'Te reconecta al servidor',
+    ['car.count'] = '%d modelos',
+    ['car.apply'] = 'Cambiar a este coche',
+    ['car.no_slots'] = 'No quedan plazas libres',
     ['car.list_error'] = 'Lista de coches: %s',
-    ['car.invalid'] = 'No se ha podido cambiar de coche: seleccion no valida.',
+    ['car.invalid'] = 'No se ha podido cambiar de coche: selección no válida.',
     ['car.change_error'] = 'Cambio de coche',
-    ['skin.title'] = 'Cambiar skin',
-    ['skin.local_only'] = 'El cambio solo es visible para ti; no modifica el servidor.',
-    ['skin.car'] = 'Coche: %s',
-    ['skin.not_found'] = 'No se han encontrado carpetas de skins.',
-    ['skin.check_path'] = 'Comprueba la ruta local del coche.',
-    ['skin.reload'] = 'RECARGAR SKINS',
-    ['skin.count'] = 'Skins locales: %d',
-    ['skin.reload_list'] = 'RECARGAR LISTA',
-    ['skin.apply'] = 'APLICAR SKIN',
-    ['skin.invalid'] = 'No se ha podido aplicar: skin no valida.',
-    ['skin.local_applied'] = 'Skin aplicada localmente (solo visible para ti): %s',
-    ['skin.apply_error'] = 'Error al aplicar skin: %s',
+    ['car.view_car'] = 'Cambiar de coche',
+    ['car.view_skin'] = 'Cambiar de skin',
+    ['car.count_one'] = '1 modelo',
+    ['car.full'] = 'Sin plazas',
+    ['car.yours'] = 'Tu coche',
+    ['car.pick'] = 'Elige un coche',
+
+    ['skin.title'] = 'Skins de tu %s',
+    ['skin.local_only'] = 'Solo tú ves el cambio',
+    ['skin.not_found'] = 'No se han encontrado skins de este coche. Comprueba que está instalado en tu carpeta de Assetto Corsa.',
+    ['skin.apply'] = 'Aplicar skin',
+    ['skin.invalid'] = 'No se ha podido aplicar: skin no válida.',
+    ['skin.local_applied'] = 'Skin puesta: %s. Solo la ves tú.',
+    ['skin.apply_error'] = 'Error al aplicar la skin: %s',
     ['skin.folder_missing'] = 'No se encuentra la carpeta local de la skin.',
     ['skin.textures_missing'] = 'La carpeta no contiene texturas compatibles.',
-    ['skin.car_missing'] = 'No se encontro el coche local.',
-    ['skin.unsupported'] = 'Esta version de CSP no permite cambiar skins localmente.',
-    ['skin.reset_unsupported'] = 'Esta version de CSP no permite restablecer la skin local.',
-    ['track.current'] = 'Mapa actual',
-    ['track.connection_error'] = 'Sin conexion con el servidor: %s',
-    ['common.loading'] = 'Consultando...',
+    ['skin.car_missing'] = 'No se encontró el coche local.',
+    ['skin.unsupported'] = 'Esta versión de CSP no permite cambiar skins localmente.',
+    ['skin.reset_unsupported'] = 'Esta versión de CSP no permite restablecer la skin local.',
+    ['skin.filter'] = 'Buscar entre %d skins',
+    ['skin.applied'] = 'Puesta ahora',
+    ['skin.apply_note'] = 'Se aplica al momento, sin reconectar',
+
     ['track.changing'] = 'Cambiando de circuito',
     ['track.changing_preset'] = 'Cambiando de preset',
-    ['change.track'] = 'Cambiando al circuito',
-    ['change.preset'] = 'Cambiando al preset',
-    ['change.generic'] = 'El servidor cambia a',
-    ['change.countdown'] = 'El servidor se reinicia en %d s.',
-    ['change.now'] = 'El servidor se está reiniciando...',
-    ['change.track_hint'] = 'Si no se te reconecta automáticamente, vuelve a entrar al servidor.',
-    ['change.preset_hint'] = 'Se te desconectará: vuelve a entrar desde Content Manager y elige coche.',
     ['track.restart'] = 'El servidor se reinicia en %d s. Vuelve a entrar al servidor.',
-    ['track.vote_active'] = 'Votacion en curso',
-    ['track.vote_counts'] = 'A favor: %d  |  En contra: %d  |  Necesarios: %d',
-    ['track.proposer'] = 'Propone: %s',
-    ['track.votes'] = 'A favor: %d de %d necesarios  |  Conectados: %d',
-    ['track.time_left'] = 'Tiempo restante: %d s',
-    ['track.action_error'] = 'No se pudo enviar la accion de votacion: %s',
-    ['track.yes'] = 'A FAVOR',
-    ['track.no'] = 'EN CONTRA',
-    ['track.propose_title'] = 'Proponer cambio de mapa',
-    ['track.cooldown'] = 'Podras iniciar otra votacion en %d s',
-    ['track.loading_list'] = 'Cargando lista de mapas...',
-    ['track.load_error'] = 'No se pudo cargar la lista de mapas.',
-    ['track.filter_hint'] = 'Escribe arriba para filtrar mapas.',
-    ['track.more_results'] = 'Hay mas resultados: afina el filtro.',
-    ['track.no_results'] = 'Sin resultados.',
-    ['track.default_layout'] = 'Por defecto',
-    ['track.propose'] = 'PROPONER CAMBIO',
-    ['track.already_current'] = 'Ya estas en ese mapa.',
-    ['track.reload'] = 'Recargar lista',
-    ['track.list_error'] = 'Lista de mapas: %s',
-    ['layouts.title'] = 'Layouts de drift: %s',
-    ['layouts.browser_hint'] = 'Estos layouts Lua son para DriftZonesEditor. El navegador controla dónde se guardan; activa «Preguntar dónde guardar cada archivo» para elegir carpeta.',
-    ['layouts.browser_path'] = 'Ruta de destino de ejemplo: %s',
+    ['track.vote_active'] = 'Votación en curso',
+    ['track.proposer'] = 'Lo propone %s',
+    ['track.action_error'] = 'No se pudo enviar la acción de votación: %s',
+    ['track.yes'] = 'A favor',
+    ['track.no'] = 'En contra',
+    ['track.propose_title'] = 'Proponer otro circuito',
+    ['track.cooldown'] = 'Podrás proponer otro en %d s',
+    ['track.loading_list'] = 'Cargando la lista de circuitos...',
+    ['track.filter_hint'] = 'Buscar circuito',
+    ['track.more_results'] = 'Hay más resultados: afina la búsqueda.',
+    ['track.default_layout'] = 'Principal',
+    ['track.propose'] = 'Proponer y votar',
+    ['track.already_current'] = 'Ya estáis en este circuito',
+    ['track.list_error'] = 'Lista de circuitos: %s',
+    ['track.propose_hint'] = 'Los pilotos conectados votan el cambio',
+    ['track.layout_count'] = '%d trazados',
+    ['track.layout_count_one'] = '%d trazado',
+    ['track.here'] = 'Estáis aquí',
+    ['track.pick'] = 'Elige un circuito',
+    ['track.restart_note'] = 'Si se aprueba, el servidor se reinicia',
+    ['track.you_are_at'] = 'Ahora estáis en %s',
+    ['track.vote_question'] = '¿Cambiar a %s?',
+    ['track.seconds'] = '%d s',
+    ['track.votes_needed'] = 'de %d votos necesarios',
+    ['track.votes_against'] = '%d en contra',
+    ['track.wait_vote'] = 'Podréis proponer otro circuito cuando termine esta votación.',
+
+    ['change.track'] = 'Cambio de circuito',
+    ['change.preset'] = 'Cambio de preset',
+    ['change.generic'] = 'El servidor cambia a',
+    ['change.now'] = 'El servidor se está reiniciando...',
+    ['change.track_hint'] = 'Si no vuelves a entrar automáticamente, reconéctate al servidor.',
+    ['change.preset_hint'] = 'Se te desconectará: vuelve a entrar desde Content Manager y elige coche.',
+    ['change.generic_hint'] = 'El servidor se va a reiniciar.',
+
+    ['layouts.title'] = 'Layouts de %s',
     ['layouts.track_unavailable'] = 'No se pudo determinar el circuito actual desde el servidor.',
     ['layouts.loading'] = 'Cargando layouts para este circuito...',
     ['layouts.load_error'] = 'No se pudieron cargar los layouts: %s',
     ['layouts.load_error_short'] = 'No se pudo cargar la lista de layouts.',
     ['layouts.empty'] = 'No hay layouts disponibles para este circuito.',
-    ['layouts.download'] = 'ABRIR DESCARGA DEL LAYOUT',
-    ['layouts.browser_opened'] = 'Se solicitó abrir %s en el navegador. Ruta de destino de ejemplo: %s',
+    ['layouts.download'] = 'Descargar',
+    ['layouts.browser_opened'] = 'Descarga abierta en tu navegador: %s. Guárdalo en %s',
     ['layouts.open_unsupported'] = 'Este contexto de script de CSP no puede abrir un navegador externo.',
     ['layouts.open_rejected'] = 'CSP rechazó la solicitud para abrir el navegador.',
     ['layouts.open_error'] = 'No se pudo abrir la descarga del layout: %s',
-    ['layouts.reload'] = 'Recargar lista',
-    ['teleport.title'] = 'Reaparicion / TP',
-    ['teleport.save'] = 'Guardar punto actual',
-    ['teleport.return'] = 'Volver al punto guardado',
-    ['teleport.pits'] = 'Ir a pits',
-    ['teleport.button_title'] = 'Boton de retorno',
-    ['teleport.assign_hint'] = 'Asigna una tecla o boton para volver al punto guardado.',
-    ['teleport.assigned'] = 'Asignado a: %s',
-    ['teleport.unassigned'] = 'Sin asignar: pulsa el cuadro y luego la tecla/boton.',
+    ['layouts.hint'] = 'Zonas de drift para DriftZonesEditor',
+    ['layouts.how'] = 'Cómo instalarlo',
+    ['layouts.step_1'] = 'Pulsa Descargar: se abre tu navegador.',
+    ['layouts.step_2'] = 'Guarda el archivo en esta carpeta del juego:',
+    ['layouts.pick'] = 'Elige un layout',
+    ['layouts.pick_note'] = 'Se descarga con tu navegador',
+
+    ['teleport.save'] = 'Guardar aquí el punto',
+    ['teleport.return'] = 'Volver al punto',
+    ['teleport.pits'] = 'Ir a boxes',
     ['teleport.save_error'] = 'No se pudo guardar el punto',
     ['teleport.saved'] = 'Punto guardado',
     ['teleport.no_point'] = 'No hay punto guardado',
-    ['teleport.action_error'] = 'Teleport',
-    ['teleport.pits_error'] = 'Teleport a pits',
-    ['admin.description'] = 'Acciones de administrador (requieren haber entrado con /admin).',
-    ['admin.cancel'] = 'Cancelar votacion / cambio en curso',
-    ['admin.reload'] = 'Recargar lista de circuitos',
-    ['admin.send_error'] = 'No se pudo enviar: %s',
-    ['admin.presets'] = 'Presets del servidor',
-    ['admin.presets_description'] = 'Elige un preset para cambiar los coches del servidor y reiniciarlo.',
-    ['admin.presets_loading'] = 'Cargando presets del servidor...',
-    ['admin.presets_load_error'] = 'No se pudieron cargar los presets: %s',
-    ['admin.presets_error'] = 'Lista de presets: %s',
-    ['admin.presets_empty'] = 'No se encontraron presets en el servidor.',
-    ['admin.preset_current'] = 'actual',
-    ['admin.preset_apply'] = 'CAMBIAR PRESET Y REINICIAR',
-    ['admin.preset_sent'] = 'Solicitud enviada. El servidor avisara del reinicio.',
-    ['admin.preset_send_error'] = 'No se pudo solicitar el cambio de preset: %s',
-    ['players.manage'] = 'GESTIONAR JUGADORES',
-    ['players.title'] = 'Jugadores (%d)',
-    ['players.you'] = 'tú',
-    ['players.watch'] = 'Espectar',
-    ['players.unwatch'] = 'Dejar de espectar',
-    ['players.warn'] = 'Advertir',
-    ['players.kick'] = 'Expulsar',
-    ['players.ban'] = 'Banear permanentemente',
-    ['players.confirm_title'] = 'Confirmar',
-    ['players.confirm_kick'] = '¿Quieres expulsar a %s?',
-    ['players.confirm_ban'] = '¿Quieres banear a %s?',
-    ['players.confirm'] = 'CONFIRMAR',
-    ['players.cancel'] = 'CANCELAR',
-    ['players.reason_blocking'] = 'Bloquear pista',
-    ['players.reason_behaviour'] = 'Comportamiento inadecuado',
-    ['players.custom_hint'] = 'Escribe otro mensaje...',
-    ['players.send'] = 'ENVIAR',
-    ['players.gone'] = '%s ya no está en el servidor.',
-    ['players.send_error'] = 'No se pudo enviar la acción: %s',
-    ['players.warning_title'] = 'Advertencia de un administrador',
-    ['players.warning_hint'] = 'Solo tú ves este mensaje.',
-    ['settings.general'] = 'General',
-    ['settings.appearance'] = 'Apariencia',
-    ['tab.ghost'] = 'Fantasma',
-    ['ghost.record_title'] = 'Grabar una vuelta',
-    ['ghost.record_hint'] = 'Haz una vuelta limpia. La tecla de abajo también la inicia y la para con el menú cerrado.',
-    ['ghost.start'] = 'GRABAR',
-    ['ghost.stop'] = 'PARAR',
+    ['teleport.action_error'] = 'Teletransporte',
+    ['teleport.pits_error'] = 'Teletransporte a boxes',
+    ['teleport.point'] = 'Tu punto de reaparición',
+    ['teleport.has_point'] = 'Guardado',
+    ['teleport.no_point_pill'] = 'Sin guardar',
+    ['teleport.save_new'] = 'Guardar aquí un punto nuevo',
+    ['teleport.key'] = 'Tecla para volver al punto',
+    ['teleport.pits_title'] = 'Boxes',
+    ['teleport.pits_note'] = 'Lleva tu coche a boxes',
+
+    ['ghost.start'] = 'Grabar vuelta',
+    ['ghost.stop'] = 'Parar',
     ['ghost.confirm_title'] = '¿Guardar esta vuelta?',
-    ['ghost.confirm_text'] = 'Vuelta grabada: %s (salida parada recortada a 1 s). Guárdala en el servidor o descártala.',
-    ['ghost.confirm_save'] = 'GUARDAR',
-    ['ghost.confirm_discard'] = 'DESCARTAR',
-    ['ghost.pending'] = 'Vuelta grabada pendiente de confirmar: %s',
-    ['ghost.cancel'] = 'CANCELAR',
+    ['ghost.confirm_text'] = 'La salida parada se ha recortado a 1 s.',
+    ['ghost.confirm_save'] = 'Guardar',
+    ['ghost.confirm_discard'] = 'Descartar',
+    ['ghost.pending'] = 'Vuelta sin guardar: %s',
     ['ghost.recording'] = 'Grabando: %s',
-    ['ghost.button_title'] = 'Tecla de grabar / parar',
-    ['ghost.button_hint'] = 'Asigna una tecla o botón para iniciar y parar una grabación sin abrir el menú.',
-    ['ghost.active_title'] = 'Fantasma cargado',
-    ['ghost.active'] = '%s · %s · %s',
-    ['ghost.none'] = 'No hay fantasma cargado. Carga una vuelta guardada para correr contra ella.',
-    ['ghost.unload'] = 'QUITAR FANTASMA',
-    ['ghost.saved_title'] = 'Vueltas guardadas (este circuito)',
-    ['ghost.empty'] = 'Todavía no hay vueltas guardadas en este circuito y layout.',
-    ['ghost.loaded'] = 'cargado',
-    ['ghost.load'] = 'CARGAR',
-    ['ghost.delete'] = 'BORRAR',
-    ['ghost.confirm_delete'] = 'CONFIRMAR BORRADO',
-    ['ghost.reload'] = 'Recargar lista',
+    ['ghost.active'] = 'En pista: %s',
+    ['ghost.none'] = 'No hay ningún fantasma en pista.',
+    ['ghost.unload'] = 'Quitar',
+    ['ghost.saved_title'] = 'Vueltas guardadas en este circuito',
+    ['ghost.empty'] = 'Todavía no hay vueltas guardadas en este circuito.',
+    ['ghost.loaded'] = 'En pista',
+    ['ghost.load'] = 'Correr contra ella',
+    ['ghost.delete'] = 'Borrar',
+    ['ghost.confirm_delete'] = '¿Borrar?',
     ['ghost.list_error'] = 'Vueltas guardadas: %s',
     ['ghost.action_error'] = 'No se pudo enviar la acción del fantasma: %s',
     ['ghost.saved'] = 'Vuelta guardada (%s). Cárgala para correr contra ella.',
-    ['ghost.hud_rec'] = 'REC %s',
+    ['ghost.hud_rec'] = 'Grabando',
     ['ghost.err.1'] = 'Los fantasmas son solo para administradores.',
     ['ghost.err.2'] = 'Conéctate con un coche antes de grabar.',
     ['ghost.err.3'] = 'Ya se está grabando una vuelta.',
@@ -2709,139 +2903,125 @@ local strings = {
     ['ghost.err.6'] = 'Esa vuelta ya no existe en este circuito.',
     ['ghost.err.7'] = 'No se está grabando nada.',
     ['ghost.err.8'] = 'No hay ninguna vuelta grabada pendiente de guardar.',
-    ['settings.language'] = 'Idioma',
-    ['settings.accent'] = 'Color de acento',
-    ['settings.accent_hint'] = 'Botones activos, bordes y resaltados del menu.',
-    ['settings.transparency'] = 'Transparencia del fondo',
-    ['settings.opacity'] = 'Opacidad: %.2f',
-    ['settings.position'] = 'Posicion en pantalla',
-    ['settings.position_hint'] = '0% = pegado al borde izquierdo/superior, 100% = al derecho/inferior.',
-    ['settings.toggle_key'] = 'Tecla para abrir/cerrar el menú',
-    ['settings.toggle_key_change'] = 'CAMBIAR TECLA  [%s]',
-    ['settings.toggle_key_prompt'] = 'Pulsa una letra, número o F1–F12 para asignarla.',
-    ['settings.toggle_key_cancel'] = 'CANCELAR',
-    ['settings.toggle_key_saved'] = 'Tecla del menú asignada: %s.',
-    ['settings.close_gas'] = 'Cerrar el menu al acelerar',
-    ['tab.spectate'] = 'Espectador',
-    ['spectate.hint'] = 'Elige un piloto y pulsa VER para seguirlo con una cámara cenital tipo dron.',
-    ['spectate.watching'] = 'Viendo a: %s',
-    ['spectate.with'] = 'En plano con: %s',
-    ['spectate.stop'] = 'DEJAR DE ESPECTAR',
-    ['spectate.show_title'] = 'Telemetría',
-    ['spectate.show_pedals'] = 'Pedales y freno de mano',
-    ['spectate.show_wheel'] = 'Volante',
-    ['spectate.camera_title'] = 'Cámara dron',
-    ['spectate.height'] = 'Altura',
-    ['spectate.pitch'] = 'Inclinación (90° = vertical)',
-    ['spectate.players_title'] = 'Pilotos',
+    ['ghost.hint'] = 'Graba una vuelta y corre contra ella',
+    ['ghost.also_key'] = 'También con',
+    ['ghost.recorded_by'] = 'Grabada por %s',
+    ['ghost.pick'] = 'Elige una vuelta',
+    ['ghost.replaces'] = 'Sustituye al fantasma actual',
+    ['ghost.appears'] = 'Aparece en pista para todos',
+    ['ghost.is_active'] = 'Ya está en pista',
+
+    ['spectate.hint'] = 'Cámara de dron. Tu coche se va a boxes',
+    ['spectate.watching'] = 'Viendo a %s',
+    ['spectate.with'] = 'En el plano con %s',
+    ['spectate.stop'] = 'Dejar de ver',
+    ['spectate.show_pedals'] = 'Mostrar pedales',
+    ['spectate.show_wheel'] = 'Mostrar volante',
+    ['spectate.height'] = 'Altura de la cámara',
+    ['spectate.pitch'] = 'Inclinación',
     ['spectate.empty'] = 'Ahora mismo no hay otros pilotos en el servidor.',
-    ['spectate.live'] = 'viendo',
-    ['spectate.start'] = 'VER',
-    ['spectate.companion_auto'] = 'SEGUNDO COCHE: AUTO',
-    ['spectate.companion_manual'] = 'SEGUNDO COCHE: FIJADO',
-    ['spectate.pits_note'] = 'Al empezar a espectar tu coche va a pits. Segundo coche: en auto se elige el más cercano a menos de 60 m; selecciona un piloto y pulsa el botón para fijarlo.',
+    ['spectate.live'] = 'En cámara',
+    ['spectate.start'] = 'Ver a %s',
+    ['spectate.companion_auto'] = 'El más cercano',
+    ['spectate.companion_manual'] = 'Elegir',
+    ['spectate.pits_note'] = 'Tu coche se irá a boxes',
     ['spectate.not_available'] = 'Ese piloto ya no está disponible.',
     ['spectate.target_left'] = 'El piloto que estabas viendo se ha ido. Cámara devuelta.',
     ['spectate.camera_error'] = 'No se pudo controlar la cámara (%s). Se usa la de persecución.',
     ['spectate.camera_lost'] = 'Otro script ha tomado la cámara. Se deja de espectar.',
-    ['spectate.hud_focus'] = 'Ver a este piloto',
-    ['spectate.hud_gas'] = 'ACEL',
-    ['spectate.hud_brake'] = 'FRENO',
-    ['spectate.hud_clutch'] = 'EMBR',
-    ['spectate.hud_handbrake'] = 'F.MANO',
-    ['spectate.hud_gear'] = 'Marcha %s',
-    ['spectate.hud_angle'] = 'Ángulo',
+    ['spectate.hud_focus'] = 'Ver',
+    ['spectate.hud_gas'] = 'Gas',
+    ['spectate.hud_brake'] = 'Freno',
+    ['spectate.hud_clutch'] = 'Embrague',
+    ['spectate.hud_handbrake'] = 'F. mano',
+    ['spectate.hud_gear'] = 'marcha',
+    ['spectate.hud_angle'] = 'ángulo',
     ['spectate.ghost_waiting'] = 'Fantasma: esperando la siguiente pasada',
     ['spectate.ghost_note'] = 'Esta pasada no tiene freno, embrague ni freno de mano: solo se guardan en las grabadas con el menú y el plugin del servidor actualizados.',
-    ['tab.competition'] = 'Competición',
+    ['spectate.title'] = 'Ver a otro piloto',
+    ['spectate.on_camera'] = 'En cámara',
+    ['spectate.second_car'] = 'Segundo coche',
+    ['spectate.pin'] = 'Fijar',
+    ['spectate.second_car_label'] = 'Segundo coche en el plano',
+    ['spectate.start_none'] = 'Ver',
+    ['spectate.pick'] = 'Elige un piloto',
+
     ['comp.action_error'] = 'No se pudo enviar la acción de la competición: %s',
     ['comp.none'] = 'Ahora mismo no hay ninguna competición de drift.',
     ['comp.create_hint'] = 'Abre una competición: todos los pilotos reciben una invitación. Tú serás el juez: inscripciones, puntos de clasificación, cuadro y salidas se llevan desde el panel de juez, que también funciona sobre la cámara de espectador.',
-    ['comp.create'] = 'CREAR COMPETICIÓN',
-    ['comp.status'] = 'Fase: %s  ·  Juez: %s',
-    ['comp.phase_none'] = 'Sin competición',
+    ['comp.create'] = 'Crear competición',
     ['comp.phase_registration'] = 'Inscripción',
     ['comp.phase_qualifying'] = 'Clasificación',
     ['comp.phase_bracket'] = 'Batallas',
-    ['comp.phase_finished'] = 'Terminada',
-    ['comp.open_panel'] = 'ABRIR PANEL DE JUEZ',
-    ['comp.hide_panel'] = 'OCULTAR PANEL DE JUEZ',
-    ['comp.cancel'] = 'CANCELAR COMPETICIÓN',
-    ['comp.confirm_cancel'] = 'PULSA OTRA VEZ PARA CANCELARLA',
-    ['comp.key_title'] = 'Tecla del panel',
-    ['comp.key_hint'] = 'Abre u oculta la ventana de la competición aunque el menú esté cerrado.',
-    ['comp.join'] = 'UNIRME',
-    ['comp.decline'] = 'NO, GRACIAS',
-    ['comp.leave'] = 'SALIR DE LA COMPETICIÓN',
-    ['comp.you_joined'] = 'Estás inscrito. Espera a que el juez empiece la clasificación.',
-    ['comp.you_declined'] = 'Has rechazado la invitación. Puedes unirte mientras la inscripción siga abierta.',
-    ['comp.your_rank'] = 'Tu puesto en la clasificación: %d  (mejor pasada %s)',
-    ['comp.spectator'] = 'No participas en esta competición.',
+    ['comp.open_panel'] = 'Abrir panel de juez',
+    ['comp.hide_panel'] = 'Ocultar panel',
+    ['comp.cancel'] = 'Cancelar competición',
+    ['comp.confirm_cancel'] = 'Sí, cancelarla',
+    ['comp.key_title'] = 'Abrir con el menú cerrado',
+    ['comp.join'] = 'Participar',
+    ['comp.decline'] = 'Ahora no',
+    ['comp.leave'] = 'Salir',
+    ['comp.you_joined'] = 'Estás inscrito',
+    ['comp.you_declined'] = 'Dijiste que no, pero aún puedes unirte',
+    ['comp.your_rank'] = 'Vas en el puesto %d',
+    ['comp.spectator'] = 'No participas',
     ['comp.judge_offline'] = 'El juez no está conectado.',
-    ['comp.take_over'] = 'SER EL JUEZ',
-    ['comp.open_view'] = 'VER CLASIFICACIÓN / CUADRO',
-    ['comp.hide_view'] = 'OCULTAR CLASIFICACIÓN / CUADRO',
-    ['comp.standings'] = 'Clasificación',
-    ['comp.registered'] = 'Pilotos inscritos (%d)',
+    ['comp.take_over'] = 'Ser el juez',
+    ['comp.open_view'] = 'Ver resultados',
+    ['comp.hide_view'] = 'Ocultar resultados',
+    ['comp.registered'] = '%d pilotos inscritos',
     ['comp.no_entrants'] = 'Todavía no hay pilotos.',
     ['comp.declined_list'] = 'Han rechazado: %s',
-    ['comp.registration_hint'] = 'Cuando se hayan unido todos los que necesitas, empieza la clasificación: se cierran las inscripciones.',
-    ['comp.start_qualifying'] = 'EMPEZAR CLASIFICACIÓN',
-    ['comp.judge_title'] = 'Juez',
-    ['comp.on_start'] = 'EN LA SALIDA',
-    ['comp.go'] = 'SALIDA',
-    ['comp.call'] = 'LLAMAR',
-    ['comp.watch'] = 'Ver con la cámara de espectador',
-    ['comp.remove'] = 'Quitar de la competición',
+    ['comp.registration_hint'] = 'Al empezar se cierra la inscripción',
+    ['comp.start_qualifying'] = 'Empezar clasificación',
+    ['comp.judge_title'] = 'Panel de juez',
+    ['comp.on_start'] = 'En la salida',
+    ['comp.go'] = 'Dar la salida',
+    ['comp.call'] = 'Llamar',
+    ['comp.watch'] = 'Ver con la cámara',
+    ['comp.remove'] = 'Quitar',
     ['comp.tie_up'] = 'Empate: subir a este piloto',
     ['comp.offline'] = '(desconectado)',
     ['comp.not_on_track'] = '%s no está en el servidor ahora mismo.',
-    ['comp.col_driver'] = 'PILOTO',
-    ['comp.col_run'] = 'PASADA %d',
-    ['comp.col_best'] = 'MEJOR',
+    ['comp.col_driver'] = 'Piloto',
+    ['comp.col_run'] = 'Pasada %d',
+    ['comp.col_best'] = 'Mejor',
     ['comp.score_invalid'] = 'Los puntos van de 0 a 100 (con un decimal).',
-    ['comp.close_title'] = 'Cerrar clasificación',
-    ['comp.mode_top'] = 'TOP N',
-    ['comp.mode_byes'] = 'BYES',
-    ['comp.top_n'] = 'TOP %d',
-    ['comp.top_hint'] = 'Los %d últimos de la clasificación quedan fuera.',
-    ['comp.byes_hint'] = 'Byes: los %d mejores pasan directos a la segunda ronda.',
-    ['comp.missing_scores'] = 'A %d pilotos les faltan puntos.',
-    ['comp.tied_hint'] = 'Hay empates en las dos pasadas (resaltados): ordénalos con la flecha.',
-    ['comp.close_qualifying'] = 'CERRAR CLASIFICACIÓN Y GENERAR EL TOP %d',
-    ['comp.close_qualifying_none'] = 'CERRAR CLASIFICACIÓN',
+    ['comp.mode_byes'] = 'Byes',
+    ['comp.top_hint'] = 'Los %d últimos quedan fuera',
+    ['comp.byes_hint'] = 'Los %d mejores pasan directos',
+    ['comp.close_qualifying'] = 'Generar cuadro',
     ['comp.round_top'] = 'Top %d',
     ['comp.round_quarter'] = 'Cuartos',
     ['comp.round_semi'] = 'Semifinales',
     ['comp.round_final'] = 'Final',
-    ['comp.round_third'] = '3.er puesto',
-    ['comp.bye'] = 'BYE',
+    ['comp.round_third'] = 'Tercer puesto',
+    ['comp.bye'] = 'Bye',
     ['comp.omt_badge'] = 'OMT %d',
-    ['comp.omt_count'] = 'One More Time x%d',
+    ['comp.omt_count'] = 'One More Time %d',
     ['comp.select_battle'] = 'Selecciona una batalla en el cuadro.',
     ['comp.battle_waiting'] = 'Esperando a las batallas anteriores.',
     ['comp.battle_won'] = 'Ganador: %s',
     ['comp.bye_pass'] = '%s pasa directo (bye).',
-    ['comp.battle_order'] = 'Pasada 1: lidera %s, persigue %s. Pasada 2: al revés.',
-    ['comp.third_first'] = 'Haz la batalla por el 3.er puesto antes de la final.',
-    ['comp.wins'] = 'GANA %s',
-    ['comp.omt'] = 'OMT',
-    ['comp.close_competition'] = 'CERRAR COMPETICIÓN',
-    ['comp.invite_title'] = 'Competición de drift',
-    ['comp.invite_text'] = '%s ha abierto una competición de drift. ¿Quieres participar?',
-    ['comp.lights_ready'] = 'PREPARADOS',
-    ['comp.lights_go'] = '¡YA!',
+    ['comp.battle_order'] = 'Pasada 1: lidera %s. Pasada 2: lidera %s',
+    ['comp.third_first'] = 'Haz antes la batalla por el tercer puesto.',
+    ['comp.omt'] = 'Repetir (OMT)',
+    ['comp.close_competition'] = 'Cerrar competición',
+    ['comp.invite_title'] = '¿Participas en la competición?',
+    ['comp.invite_text'] = '%s ha abierto una competición de drift.',
+    ['comp.lights_ready'] = 'Preparados',
+    ['comp.lights_go'] = '¡Ya!',
     ['comp.podium_title'] = 'Podio',
     ['comp.n_qualifying'] = 'Empieza la clasificación',
-    ['comp.n_called_you'] = 'TE LLAMAN A LA LÍNEA DE SALIDA',
+    ['comp.n_called_you'] = 'Te llaman a la línea de salida',
     ['comp.n_called'] = '%s a la línea de salida',
     ['comp.n_score'] = '%s · pasada %d: %s puntos',
     ['comp.n_bracket'] = 'Clasificación cerrada: el cuadro está listo',
-    ['comp.n_battle'] = 'Batalla: %s vs %s a la línea de salida',
-    ['comp.n_battle_you_lead'] = 'TU BATALLA vs %s: A LA SALIDA (lideras la pasada 1)',
-    ['comp.n_battle_you_chase'] = 'TU BATALLA vs %s: A LA SALIDA (persigues en la pasada 1)',
+    ['comp.n_battle'] = 'Batalla: %s contra %s, a la salida',
+    ['comp.n_battle_you_lead'] = 'Tu batalla contra %s: a la salida, lideras',
+    ['comp.n_battle_you_chase'] = 'Tu batalla contra %s: a la salida, persigues',
     ['comp.n_winner'] = '%s gana a %s',
-    ['comp.n_omt'] = 'ONE MORE TIME: %s vs %s',
+    ['comp.n_omt'] = 'One More Time: %s contra %s',
     ['comp.n_cancelled'] = 'La competición se ha cancelado',
     ['comp.n_judge'] = '%s es ahora el juez',
     ['comp.n_joined'] = '%s se ha unido a la competición',
@@ -2855,13 +3035,107 @@ local strings = {
     ['comp.err.5'] = 'Valor no válido.',
     ['comp.err.6'] = 'Ya hay una competición en marcha.',
     ['comp.err.7'] = 'Esa batalla no está lista (o no hay nadie llamado a la salida).',
-    ['comp.err.8'] = 'Haz la batalla por el 3.er puesto antes de la final.',
+    ['comp.err.8'] = 'Haz antes la batalla por el tercer puesto.',
     ['comp.err.9'] = 'Todos los pilotos necesitan las dos pasadas puntuadas.',
     ['comp.err.10'] = 'Tamaño de cuadro no válido para el número de pilotos.',
     ['comp.err.11'] = 'El juez sigue conectado.',
     ['comp.err.12'] = 'La competición está llena.',
     ['comp.err.13'] = 'Hacen falta al menos 2 pilotos.',
     ['comp.err.14'] = 'El juez no puede ser piloto de la competición.',
+    ['comp.heading'] = 'Competición de drift',
+    ['comp.judge'] = 'Juez: %s',
+    ['comp.you_judge'] = 'Eres el juez',
+    ['comp.you_judge_note'] = 'Puntos, llamadas a pista y batallas',
+    ['comp.keep'] = 'No',
+    ['comp.you_joined_note'] = 'Espera a que empiece la clasificación',
+    ['comp.registration_open'] = 'La inscripción está abierta',
+    ['comp.your_best'] = 'Tu mejor pasada: %s',
+    ['comp.spectator_note'] = 'Puedes seguir los resultados',
+    ['comp.registered_one'] = '1 piloto inscrito',
+    ['comp.registration_ready'] = '¿Estáis todos?',
+    ['comp.watch_short'] = 'Ver',
+    ['comp.more'] = 'Más acciones',
+    ['comp.missing'] = 'Faltan %d pasadas',
+    ['comp.missing_one'] = 'Falta 1 pasada',
+    ['comp.missing_note'] = 'Puntúalas para generar el cuadro',
+    ['comp.tied'] = 'Hay empates',
+    ['comp.tied_note'] = 'Ordénalos con la flecha',
+    ['comp.ready'] = 'Todo puntuado',
+    ['comp.ready_note'] = 'Pasan todos los pilotos',
+    ['comp.byes_none'] = 'No sobra ningún hueco: sin byes',
+    ['comp.to_be_decided'] = 'Por decidir',
+    ['comp.versus'] = '%s contra %s',
+    ['comp.watch_battle'] = 'Ver batalla',
+    ['comp.call_battle'] = 'Llamar a la salida',
+    ['comp.both_on_start'] = 'Los dos en la salida',
+    ['comp.who_wins'] = '¿Quién gana?',
+    ['comp.finished'] = 'Competición terminada',
+    ['comp.finished_note'] = 'Al cerrarla desaparece para todos',
+    ['comp.leads'] = 'Lidera',
+    ['comp.chases'] = 'Persigue',
+
+    ['admin.cancel'] = 'Cancelar votación',
+    ['admin.reload'] = 'Recargar la lista de circuitos',
+    ['admin.send_error'] = 'No se pudo enviar: %s',
+    ['admin.presets'] = 'Preset del servidor',
+    ['admin.presets_error'] = 'Lista de presets: %s',
+    ['admin.presets_empty'] = 'No se encontraron presets en el servidor.',
+    ['admin.preset_current'] = 'Activo',
+    ['admin.preset_apply'] = 'Cambiar y reiniciar',
+    ['admin.preset_sent'] = 'Solicitud enviada. El servidor avisará del reinicio.',
+    ['admin.preset_send_error'] = 'No se pudo solicitar el cambio de preset: %s',
+    ['admin.title'] = 'Administrar servidor',
+    ['admin.players_note'] = 'Advertir, expulsar o banear',
+    ['admin.tracks'] = 'Circuitos',
+    ['admin.no_vote'] = 'No hay ninguna votación en curso',
+    ['admin.vote_active'] = 'Se vota: %s',
+    ['admin.presets_note'] = 'Define los coches disponibles',
+    ['admin.preset_pick'] = 'Elige otro preset',
+    ['admin.preset_pick_note'] = 'El servidor se reinicia al cambiarlo',
+    ['admin.preset_change'] = 'Cambiar a «%s»',
+    ['admin.preset_kicks'] = 'Desconecta a los %d pilotos',
+    ['admin.preset_kicks_one'] = 'Te desconecta del servidor',
+
+    ['players.manage'] = 'Gestionar %d jugadores',
+    ['players.title'] = 'Jugadores',
+    ['players.you'] = 'Tú',
+    ['players.watch'] = 'Espectar',
+    ['players.unwatch'] = 'Dejar de ver',
+    ['players.warn'] = 'Advertir',
+    ['players.kick'] = 'Expulsar',
+    ['players.ban'] = 'Banear',
+    ['players.confirm_kick'] = '¿Expulsar a %s?',
+    ['players.confirm_ban'] = '¿Banear a %s?',
+    ['players.reason_blocking'] = 'No bloquees la pista',
+    ['players.reason_behaviour'] = 'Comportamiento inadecuado',
+    ['players.custom_hint'] = 'Otro mensaje',
+    ['players.send'] = 'Enviar',
+    ['players.gone'] = '%s ya no está en el servidor.',
+    ['players.send_error'] = 'No se pudo enviar la acción: %s',
+    ['players.warning_title'] = 'Aviso de un administrador, solo para ti',
+    ['players.manage_one'] = 'Gestionar jugadores',
+    ['players.close'] = 'Cerrar ventana',
+    ['players.warned'] = 'Advertencia enviada a %s.',
+    ['players.short_blocking'] = 'Bloquear pista',
+    ['players.short_behaviour'] = 'Comportamiento',
+    ['players.confirm_kick_note'] = 'Saldrá del servidor ahora, pero podrá volver a entrar.',
+    ['players.confirm_ban_note'] = 'Saldrá del servidor y no podrá volver a entrar. Si solo quieres echarlo ahora, usa Expulsar.',
+    ['players.do_kick'] = 'Expulsar a %s',
+    ['players.do_ban'] = 'Banear a %s',
+
+    ['settings.appearance'] = 'Apariencia',
+    ['settings.language'] = 'Idioma',
+    ['settings.accent'] = 'Color',
+    ['settings.opacity'] = 'Opacidad del fondo',
+    ['settings.position'] = 'Posición en pantalla',
+    ['settings.position_hint'] = 'O arrastra el menú por la cabecera',
+    ['settings.toggle_key'] = 'Tecla para abrir el menú',
+    ['settings.toggle_key_prompt'] = 'Pulsa una letra, número o F1–F12 para asignarla.',
+    ['settings.toggle_key_saved'] = 'Tecla del menú asignada: %s.',
+    ['settings.close_gas'] = 'Cerrar el menú al acelerar',
+    ['settings.saved'] = 'Los cambios se guardan solos. ClippingPoint %s',
+    ['settings.reset'] = 'Restablecer',
+    ['settings.reset_hint'] = 'Color, opacidad y posición originales',
   },
 }
 
@@ -2932,65 +3206,41 @@ __modules['ui/admin_confirm'] = function()
 -- esta abierta no se puede pulsar nada de lo que hay detras.
 local players = import('features/players')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, sectionTitle, styledButton = T.C, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 
-local WIDTH, HEIGHT = 420, 170
-local PAD = vec2(18, 12)
-local BTN_H, GAP = 38, 10
+local WIDTH, PAD = 460, 22
 local DIM = rgbm(0, 0, 0, 0.6)
-
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
-
-local function dialog(c)
-  local w, h = WIDTH - PAD.x * 2, HEIGHT - PAD.y * 2
-  sectionTitle(I18N.get('players.confirm_title'), C.accentHi)
-  ui.pushFont(ui.Font.Title)
-  ui.textWrapped(I18N.get('players.confirm_' .. c.action, c.player.name))
-  ui.popFont()
-
-  local half = (w - GAP) / 2
-  ui.setCursor(vec2(0, h - BTN_H))
-  if styledButton(I18N.get('players.cancel') .. '##confirm_cancel', vec2(half, BTN_H), false) then
-    players.cancel()
-  end
-  ui.setCursor(vec2(half + GAP, h - BTN_H))
-  if styledButton(I18N.get('players.confirm') .. '##confirm_ok', vec2(half, BTN_H), true,
-      not players.canConfirm()) then
-    players.confirm()
-  end
-end
 
 -- Llamar lo ultimo, despues de adminPlayers.draw(): tiene que quedar por encima de todo.
 function M.draw()
   local c = players.pending()
   if not c then return end
-  local sw, sh = screenSize()
-  local box = vec2(math.floor((sw - WIDTH) / 2), math.floor((sh - HEIGHT) / 2))
+  local sw, sh = K.screenSize()
+  local w = WIDTH - PAD * 2
+  local title = I18N.get('players.confirm_' .. c.action, c.player.name)
+  local note = I18N.get('players.confirm_' .. c.action .. '_note')
+  local titleH, noteH = K.wrapHeight(title, w, 19, K.SEMIBOLD), K.wrapHeight(note, w, 15)
+  local height = 20 + titleH + 10 + noteH + 18 + 36 + 20
+  local x, y = math.floor((sw - WIDTH) / 2), math.floor((sh - height) / 2)
 
-  ui.pushStyleColor(ui.StyleColor.WindowBg, DIM)
-  ui.pushStyleColor(ui.StyleColor.Border, rgbm(0, 0, 0, 0))
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0))
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 0)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('clippingpoint/admin_confirm', vec2(0, 0), vec2(sw, sh), false, true, function()
+  K.window('clippingpoint/admin_confirm', 0, 0, sw, sh, { bg = DIM, border = rgbm(0, 0, 0, 0), rounding = 0 }, function()
     -- Fondo casi opaco aunque el menu sea transparente: es una decision importante.
-    local bg = rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.95))
-    ui.drawRectFilled(box, box + vec2(WIDTH, HEIGHT), bg, 12)
-    ui.drawRect(box, box + vec2(WIDTH, HEIGHT), C.accentHi, 12)
-    ui.setCursor(box + PAD)
-    ui.childWindow('cp_admin_confirm', vec2(WIDTH - PAD.x * 2, HEIGHT - PAD.y * 2), false, function() dialog(c) end)
+    K.rect(x, y, WIDTH, height, rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.96)), 14)
+    K.outline(x, y, WIDTH, height, C.border, 14)
+    local left, top = x + PAD, y + 20
+    top = top + K.wrap(title, left, top, w, 19, C.text, K.SEMIBOLD) + 10
+    top = top + K.wrap(note, left, top, w, 15, C.dim) + 18
+    local half = (w - 10) / 2
+    if K.button('confirm_cancel', I18N.get('common.cancel'), left, top, half, 36) then players.cancel() end
+    if K.button('confirm_ok', I18N.get('players.do_' .. c.action, c.player.name), left + half + 10, top, half, 36,
+        { kind = 'primary', disabled = not players.canConfirm() }) then
+      players.confirm()
+    end
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(3)
 end
 
 return M
@@ -2998,224 +3248,175 @@ end
 
 -- ===== modulo: ui/admin_players (src/ui/admin_players.lua) =====
 __modules['ui/admin_players'] = function()
--- Ventana flotante del administrador: jugadores conectados con las acciones de cada uno (espectar,
--- advertir, expulsar y banear). Se abre desde la pestana Admin, se arrastra por la cabecera y sigue
--- visible con el menu cerrado.
+-- Ventana flotante del administrador: jugadores conectados. Al pulsar uno se despliegan sus acciones
+-- (espectar, advertir, expulsar y banear). Se abre desde la pestana Administrar, se arrastra por la
+-- cabecera y sigue visible con el menu cerrado.
 local core = import('core')
 local admin = import('features/admin')
 local players = import('features/players')
 local spectate = import('features/spectate')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, styledButton = T.C, T.styledButton
+local C = T.C
 
 local M = {}
 
-local WIDTH = 540
-local HEIGHT = 460
-local PAD = vec2(14, 10)
-local HEADER_H = 40      -- zona de arrastre (la cabecera, sin el boton de cerrar)
-local CLOSE_W = 30
-local STATUS_H = 24
-local ROW_H = 38
-local PANEL_H = 78       -- panel de la advertencia, bajo la fila del jugador
-local BTN_W, BTN_H, GAP = 34, 30, 6
-
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
+local WIDTH = 588
+local HEADER_H, PAD = 52, 18
+local ROW_H, GAP = 40, 4
+local OPEN_H, OPEN_WARN_H, NOTE_H = 86, 126, 30
+local MAX_LIST_H = 520
 
 -- Posicion en pixeles (esquina superior izquierda), guardada en CSP entre sesiones. Por defecto a la
 -- derecha: el panel del juez (que tambien es admin) sale a la izquierda.
-local DEFAULT_X = screenSize() - WIDTH - 24
-local stored = ac.storage({ posX = DEFAULT_X, posY = 90 }, 'clippingPoint.adminPlayers.')
-local function validNumber(v, default)
-  if type(v) ~= 'number' or v ~= v or v == math.huge or v == -math.huge then return default end
-  return v
+local DEFAULT_X = K.screenSize() - WIDTH - 32
+local stored = ac.storage({ posX = DEFAULT_X, posY = 120 }, 'clippingPoint.adminPlayers.')
+local window = { x = K.validNumber(stored.posX, DEFAULT_X), y = K.validNumber(stored.posY, 120), dragging = false }
+
+-- Jugador desplegado: { sessionID, name, warning = se elige el motivo de la advertencia, text }
+local open = nil
+
+local function isOpen(p)
+  return open ~= nil and open.sessionID == p.sessionID and open.name == p.name
 end
-local pos = vec2(validNumber(stored.posX, DEFAULT_X), validNumber(stored.posY, 90))
-local dragging = false
 
--- Fila con el panel de advertencia abierto: { sessionID, name, text }
-local warnPanel = nil
+local function rowHeight(p)
+  if not isOpen(p) then return ROW_H end
+  return open.warning and OPEN_WARN_H or OPEN_H
+end
 
--- Arrastre por la cabecera (mismo patron que ui/comp_judge.lua).
-local function updatePosition()
-  local sw, sh = screenSize()
-  local mouse = ui.mousePos()
-  local overHeader = mouse.x >= pos.x and mouse.x <= pos.x + WIDTH - CLOSE_W - PAD.x
-      and mouse.y >= pos.y and mouse.y <= pos.y + HEADER_H
-  if not dragging and overHeader and ui.mouseClicked(ui.MouseButton.Left) then dragging = true end
-  if dragging then
-    if ui.mouseDown(ui.MouseButton.Left) then
-      local delta = ui.mouseDelta()
-      pos.x, pos.y = pos.x + delta.x, pos.y + delta.y
-    else
-      dragging = false
-      stored.posX, stored.posY = pos.x, pos.y
-    end
+local function warn(p, reason, text)
+  if players.warn(p, reason, text) then
+    core.notify(I18N.get('players.warned', p.name))
+    open.warning, open.text = false, ''
   end
-  pos.x = math.max(0, math.min(math.max(0, sw - WIDTH), pos.x))
-  pos.y = math.max(0, math.min(math.max(0, sh - HEIGHT), pos.y))
 end
 
-local function panelOpen(p)
-  return warnPanel ~= nil and warnPanel.sessionID == p.sessionID and warnPanel.name == p.name
-end
-
--- Boton cuadrado con icono; letter es el respaldo si este CSP no tiene el icono.
-local function iconButton(id, at, icon, letter, tooltip, selected)
-  ui.setCursor(at)
-  local pressed = styledButton('##players_' .. id, vec2(BTN_W, BTN_H), selected)
-  if ui.itemHovered() then ui.setTooltip(tooltip) end
-  local center = at + vec2(BTN_W / 2, BTN_H / 2)
-  if not T.icon({ icon }, center, 18, C.text) then
-    ui.setCursor(center - vec2(T.textWidth(letter) / 2, 8))
-    ui.textColored(letter, C.text)
+-- Motivo de la advertencia: dos habituales y texto libre.
+local function drawReasons(p, y, w)
+  local x = 12
+  local id = p.sessionID
+  for _, reason in ipairs({ { players.REASON_BLOCKING, 'players.short_blocking' }, { players.REASON_BEHAVIOUR, 'players.short_behaviour' } }) do
+    local label = I18N.get(reason[2])
+    local width = K.buttonWidth(label, 30)
+    if K.button('reason_' .. reason[1] .. '_' .. id, label, x, y, width, 30, { kind = 'amber' }) then warn(p, reason[1]) end
+    x = x + width + 8
   end
-  return pressed
+  if not open.warning then return end
+  local ready = open.text:find('%S') ~= nil
+  local send, left = K.buttonRight('reason_send_' .. id, I18N.get('players.send'), w - 12, y, 30, { kind = 'amber', disabled = not ready })
+  local text, enter = K.input('reason_text_' .. id, open.text, x, y, left - x - 8, 30, { hint = I18N.get('players.custom_hint') })
+  open.text = text
+  if send or (enter and text:find('%S')) then warn(p, players.REASON_CUSTOM, text) end
 end
 
-local function drawRow(p, y, width)
-  local slot = p.sessionID
-  local buttons = p.isMe and 0 or (p.isGhost and 1 or 4)
-  local x = width - 8 - buttons * BTN_W - math.max(0, buttons - 1) * GAP
-  local by = y + (ROW_H - BTN_H) / 2
-
-  local label = p.name
-  if p.isMe then label = label .. '  (' .. I18N.get('players.you') .. ')' end
-  if p.car ~= '' then label = label .. '  ·  ' .. p.car end
-  ui.pushClipRect(vec2(10, y), vec2(x - 8, y + ROW_H), true)
-  ui.setCursor(vec2(10, y + (ROW_H - 18) / 2))
-  ui.textColored(label, C.text)
-  ui.popClipRect()
-
-  if p.isMe then return end
+local function drawActions(p, y, w)
+  local id = p.sessionID
   local watching = spectate.data.active and spectate.data.target == p.index
-  if iconButton('eye_' .. slot, vec2(x, by), 'Eye', 'o',
-      I18N.get(watching and 'players.unwatch' or 'players.watch'), watching) then
-    players.watch(p)
+  local actions = {
+    { 'watch', I18N.get(watching and 'players.unwatch' or 'players.watch'), { icon = 'eye' } },
+  }
+  if not p.isGhost then
+    actions[2] = { 'warn', I18N.get('players.warn'), { kind = 'amber', icon = 'warning', selected = open.warning } }
+    actions[3] = { 'kick', I18N.get('players.kick'), { kind = 'danger' } }
+    actions[4] = { 'ban', I18N.get('players.ban'), { kind = 'danger' } }
   end
-  if p.isGhost then return end
-
-  x = x + BTN_W + GAP
-  if iconButton('warn_' .. slot, vec2(x, by), 'Warning', '!', I18N.get('players.warn'), panelOpen(p)) then
-    warnPanel = not panelOpen(p) and { sessionID = slot, name = p.name, text = '' } or nil
-  end
-  x = x + BTN_W + GAP
-  if iconButton('kick_' .. slot, vec2(x, by), 'Kick', 'K', I18N.get('players.kick'), false) then
-    warnPanel = nil
-    players.ask('kick', p)
-  end
-  x = x + BTN_W + GAP
-  if iconButton('ban_' .. slot, vec2(x, by), 'Ban', 'B', I18N.get('players.ban'), false) then
-    warnPanel = nil
-    players.ask('ban', p)
-  end
-end
-
-local function drawWarnPanel(p, y, width)
-  local function warn(reason, text)
-    if players.warn(p, reason, text) then warnPanel = nil end
-  end
-  ui.drawRectFilled(vec2(6, y), vec2(width - 6, y + PANEL_H - 4), C.surface, 9)
-
-  local half = (width - 28 - GAP) / 2
-  ui.setCursor(vec2(14, y + 6))
-  if styledButton(I18N.get('players.reason_blocking') .. '##warn_blocking', vec2(half, 28), true) then
-    warn(players.REASON_BLOCKING)
-  end
-  ui.setCursor(vec2(14 + half + GAP, y + 6))
-  if styledButton(I18N.get('players.reason_behaviour') .. '##warn_behaviour', vec2(half, 28), true) then
-    warn(players.REASON_BEHAVIOUR)
-  end
-  if not warnPanel then return end
-
-  local sendW = 90
-  ui.setCursor(vec2(14, y + 42))
-  ui.setNextItemWidth(width - 28 - sendW - GAP)
-  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surfaceHi)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 7)
-  local text, _, enter = ui.inputText(I18N.get('players.custom_hint') .. '##warn_text', warnPanel.text,
-      (ui.InputTextFlags and ui.InputTextFlags.Placeholder) or 0)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-  warnPanel.text = text
-  -- Mientras se escribe, la tecla del menu no lo abre ni lo cierra.
-  local ok, active = pcall(ui.itemActive)
-  if ok and active then core.state.typing = true end
-
-  ui.setCursor(vec2(width - 14 - sendW, y + 40))
-  local pressed = styledButton(I18N.get('players.send') .. '##warn_send', vec2(sendW, 28), true,
-      not text:find('%S'))
-  if pressed or enter then warn(players.REASON_CUSTOM, text) end
-end
-
-local function content()
-  local list = players.list()
-
-  ui.setCursor(vec2(PAD.x, PAD.y + 6))
-  ui.textColored(string.upper(I18N.get('players.title', #list)), C.accentHi)
-  ui.setCursor(vec2(WIDTH - PAD.x - CLOSE_W, PAD.y))
-  if styledButton('x##players_close', vec2(CLOSE_W, 28), false) then admin.data.playersOpen = false end
-
-  ui.setCursor(vec2(PAD.x, PAD.y + 36))
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.childWindow('cp_admin_players', vec2(WIDTH - PAD.x * 2, HEIGHT - PAD.y * 2 - 36 - STATUS_H), false, function()
-    local width = ui.availableSpaceX()
-    local y = 4
-    local panelDrawn = false
-    for _, p in ipairs(list) do
-      drawRow(p, y, width)
-      y = y + ROW_H
-      if panelOpen(p) then
-        panelDrawn = true
-        drawWarnPanel(p, y, width)
-        y = y + PANEL_H
+  local width = (w - 24 - 30) / 4
+  for n, a in ipairs(actions) do
+    local actionW = #actions == 1 and width * 1.5 or width
+    if K.button(a[1] .. '_' .. id, a[2], 12 + (n - 1) * (width + 10), y, actionW, 30, a[3]) then
+      if a[1] == 'watch' then
+        players.watch(p)
+      elseif a[1] == 'warn' then
+        open.warning = not open.warning
+      else
+        players.ask(a[1], p)
       end
     end
-    -- El jugador del panel se ha ido (o se acaba de cerrar): no dejarlo abierto para quien entre.
-    if not panelDrawn then warnPanel = nil end
-    ui.setCursor(vec2(0, y))
-    ui.dummy(vec2(1, 4))
-  end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(1)
+  end
+  if open.warning then drawReasons(p, y + 40, w) end
+end
 
-  -- Ultimo aviso del menu: con el menu cerrado no se veria en otro sitio.
-  local state = core.state
-  if state.message ~= '' and os.clock() - state.messageTime < 6 then
-    ui.pushClipRect(vec2(PAD.x, HEIGHT - PAD.y - STATUS_H), vec2(WIDTH - PAD.x, HEIGHT), true)
-    ui.setCursor(vec2(PAD.x, HEIGHT - PAD.y - STATUS_H + 6))
-    ui.textColored(state.message, C.dim)
-    ui.popClipRect()
+local function drawRow(p, y, w)
+  local id = 'player_' .. p.sessionID
+  local expanded = isOpen(p)
+  local h = rowHeight(p)
+  local cy = y + ROW_H / 2
+  K.rowBackground(id, 0, y, w, h, expanded)
+  local right = w - 12
+  if p.isMe then
+    right = K.pill(I18N.get('players.you'), right, cy) - 10
+  else
+    K.icon(expanded and 'up' or 'down', right - 8, cy, 14)
+    right = right - 30
+    if p.isGhost then right = K.pill(I18N.get('tab.ghost'), right, cy) - 10 end
+    if spectate.data.active and spectate.data.target == p.index then
+      right = K.pill(I18N.get('spectate.live'), right, cy, 'red') - 10
+    end
+  end
+  local name = K.text(p.name, 12, cy, 15, C.text, K.SEMIBOLD, w * 0.45)
+  K.text(p.car, 24 + name, cy, 15, C.dim, nil, right - name - 24)
+
+  if expanded then drawActions(p, y + 44, w) end
+  if not p.isMe and K.rowHit(id, 0, y, w, ROW_H) then
+    open = not expanded and { sessionID = p.sessionID, name = p.name, warning = false, text = '' } or nil
   end
 end
 
--- Llamar despues de compJudge.draw(), que pone core.state.typing a false en cada frame.
+local function draw(list, listH, contentH, height, note)
+  K.text(I18N.get('players.title'), PAD, HEADER_H / 2, 19, C.text, K.SEMIBOLD)
+  local titleW = K.measure(I18N.get('players.title'), 19, K.SEMIBOLD)
+  local count = tostring(#list)
+  K.pill(count, PAD + titleW + 12 + K.pillWidth(count), HEADER_H / 2)
+  if K.buttonRight('players_close', '', WIDTH - 12, 11, 30, { icon = 'close' }) then admin.data.playersOpen = false end
+  K.line(0, HEADER_H, WIDTH, HEADER_H)
+
+  K.list('cp_admin_players', PAD, HEADER_H + 16, WIDTH - PAD * 2, listH, contentH, function(w)
+    local y = 0
+    for _, p in ipairs(list) do
+      local h = rowHeight(p) -- antes de dibujar: la fila puede abrirse o cerrarse en este fotograma
+      drawRow(p, y, w)
+      y = y + h + GAP
+    end
+  end)
+  if note then K.text(note, PAD, height - 24, 13, C.dim, nil, WIDTH - PAD * 2) end
+end
+
 function M.draw()
   if not admin.data.isAdmin then admin.data.playersOpen = false end
   if not admin.data.playersOpen then
-    dragging, warnPanel = false, nil
+    window.dragging, open = false, nil
     players.cancel()
     return
   end
+  local list = players.list()
+
+  -- Si el jugador desplegado se ha ido, no dejarlo abierto para quien ocupe su plaza.
+  local present, contentH = false, -GAP
+  for _, p in ipairs(list) do
+    present = present or isOpen(p)
+    contentH = contentH + rowHeight(p) + GAP
+  end
+  if not present then open = nil end
+
+  -- Ultimo aviso del menu: con el menu cerrado no se veria en otro sitio.
+  local state = core.state
+  local note = not state.open and state.message ~= '' and os.clock() - state.messageTime < 6 and state.message or nil
+
+  local _, sh = K.screenSize()
+  local listH = math.min(contentH, MAX_LIST_H, math.max(ROW_H * 3, sh - 160))
+  local height = HEADER_H + 32 + listH + (note and NOTE_H or 0)
   -- Con la confirmacion abierta (ui/admin_confirm) esta ventana no responde al raton.
   local blocked = players.pending() ~= nil
-  if blocked then dragging = false else updatePosition() end
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, PAD)
-  ui.toolWindow('clippingpoint/admin_players', pos, vec2(WIDTH, HEIGHT), false, not blocked, content)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
+  if blocked then
+    window.dragging = false
+  elseif K.drag(window, WIDTH, height, HEADER_H, 48) then
+    stored.posX, stored.posY = window.x, window.y
+  end
+  K.window('clippingpoint/admin_players', window.x, window.y, WIDTH, height, { passive = blocked }, function()
+    draw(list, listH, contentH, height, note)
+  end)
 end
 
 return M
@@ -3226,49 +3427,30 @@ __modules['ui/admin_warning'] = function()
 -- Cuadro con la advertencia de un administrador. El servidor solo se la manda al piloto advertido,
 -- asi que nadie mas la ve. Sale aunque el menu este cerrado.
 local players = import('features/players')
-local comp = import('features/competition')
-local changeNotice = import('ui/change_notice')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle = T.C, T.smallText, T.sectionTitle
+local C = T.C
 
 local M = {}
 
 local WIDTH = 460
-local TOP = 80
-local height = 120 -- se ajusta al contenido (el texto libre puede ocupar varias lineas)
 
-local function screenWidth()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then return info.windowSize.x end
-  return 1920
-end
-
--- Llamar despues de changeNotice.draw(): se coloca debajo de los avisos que ya haya arriba.
 function M.draw()
   local text = players.warningText()
   if not text then return end
-
-  local y = math.max(TOP, changeNotice.bottom + 10)
-  if #comp.data.notices > 0 then
-    y = math.max(y, 24 + #comp.data.notices * 46 + 10) -- avisos de la competicion (ui/comp_overlay)
-  end
-  local position = vec2(math.max(0, (screenWidth() - WIDTH) / 2), y)
-
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accentHi)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow('clippingpoint/admin_warning', position, vec2(WIDTH, height), false, false, function()
-    sectionTitle(I18N.get('players.warning_title'), C.accentHi)
-    ui.pushFont(ui.Font.Title)
-    ui.textWrapped(text)
-    ui.popFont()
-    smallText(I18N.get('players.warning_hint'))
-    height = math.max(100, math.min(300, ui.getCursor().y + 10))
+  local textW = WIDTH - 82
+  local textH = K.wrapHeight(text, textW, 19, K.SEMIBOLD)
+  local height = textH + 50
+  local x, y = K.placeCenter(WIDTH, height)
+  K.window('clippingpoint/admin_warning', x, y, WIDTH, height, { passive = true }, function()
+    K.edge(height, C.amber)
+    if not K.icon('warning', 38, height / 2, 30, T.hex('ffcf4d')) then
+      K.textCenter('!', 38, height / 2, 34, T.hex('ffcf4d'), K.BOLD)
+    end
+    K.text(I18N.get('players.warning_title'), 64, 24, 13, C.dim, nil, textW)
+    K.wrap(text, 64, 35, textW, 19, C.text, K.SEMIBOLD)
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M
@@ -3279,51 +3461,39 @@ __modules['ui/change_notice'] = function()
 -- Aviso para todos de que el servidor cambia de circuito o de preset (se ve aunque el menu este cerrado).
 local mv = import('features/mapvote')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle = T.C, T.smallText, T.sectionTitle
+local C = T.C
 
-local M = {
-  bottom = 0, -- borde inferior del cuadro en pantalla (0 = no se muestra)
-}
+local M = {}
 
 local WIDTH = 460
 local GRACE = 10 -- segundos que se mantiene tras la cuenta atras si el servidor ya no responde
 
-local height = 150 -- se ajusta al contenido (los nombres largos ocupan varias lineas)
-
-local function screenWidth()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then return info.windowSize.x end
-  return 1920
-end
-
 function M.draw()
-  M.bottom = 0
   local change = mv.data.change
   if not change then return end
   local left = change.endsAt - os.clock()
   if left < -GRACE then return end
 
-  local kind = (change.kind == 'track' or change.kind == 'preset') and change.kind or nil
-  -- centrado arriba, por debajo del indicador REC del fantasma
-  local position = vec2(math.max(0, (screenWidth() - WIDTH) / 2), 80)
+  local kind = (change.kind == 'track' or change.kind == 'preset') and change.kind or 'generic'
+  local name = kind == 'preset' and change.name or mv.cleanName(change.name)
+  local hint = left <= 0 and I18N.get('change.now') or I18N.get('change.' .. kind .. '_hint')
+  local textW = WIDTH - 40
+  local nameH = K.wrapHeight(name, textW - 90, 19, K.SEMIBOLD)
+  local height = 14 + 20 + nameH + 10 + 8 + 10 + K.wrapHeight(hint, textW, 13) + 14
 
-  M.bottom = position.y + height
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow('clippingpoint/change_notice', position, vec2(WIDTH, height), false, false, function()
-    sectionTitle(I18N.get('change.' .. (kind or 'generic')), C.accentHi)
-    ui.pushFont(ui.Font.Title)
-    ui.textWrapped(change.name)
-    ui.popFont()
-    smallText(left > 0 and I18N.get('change.countdown', math.ceil(left)) or I18N.get('change.now'), C.text)
-    if kind then smallText(I18N.get('change.' .. kind .. '_hint')) end
-    height = math.max(100, math.min(300, ui.getCursor().y + 10))
+  local x, y = K.placeCenter(WIDTH, height)
+  K.window('clippingpoint/change_notice', x, y, WIDTH, height, { passive = true }, function()
+    K.edge(height, C.amber)
+    K.text(I18N.get('change.' .. kind), 22, 24, 13, C.dim)
+    K.wrap(name, 22, 34, textW - 90, 19, C.text, K.SEMIBOLD)
+    if left > 0 then
+      K.textRight(I18N.get('track.seconds', math.ceil(left)), WIDTH - 18, 34, 34, C.text, K.BOLD)
+    end
+    K.progress(22, 44 + nameH, textW, left / math.max(1, change.total or left), C.amber)
+    K.wrap(hint, 22, 62 + nameH, textW, 13, C.dim)
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M
@@ -3331,26 +3501,27 @@ end
 
 -- ===== modulo: ui/comp_bracket (src/ui/comp_bracket.lua) =====
 __modules['ui/comp_bracket'] = function()
--- Cuadro de eliminacion de la competicion: rondas en columnas (con scroll) y, para el juez,
--- las acciones de la batalla seleccionada (camara, llamar a la salida, salida, ganador, OMT).
--- Las posiciones se calculan en coordenadas del contenido de la ventana hija, que son las mismas
--- para ui.setCursor y para ui.draw* (asi el scroll mueve las tarjetas y las lineas a la vez).
+-- Cuadro de eliminacion de la competicion: rondas en columnas (con scroll si no caben) y, para el
+-- juez, las acciones de la batalla elegida (camara, llamar a la salida, salida, ganador, OMT).
 local core = import('core')
 local comp = import('features/competition')
 local spectate = import('features/spectate')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 local data = comp.data
 
 -- Con estas medidas el Top 8 (3 columnas) cabe sin scroll horizontal en la ventana del juez.
-local CARD_W, CARD_H = 160, 50
-local COL_GAP, ROW_GAP = 26, 10
-local HEAD_H = 24
-local THIRD_GAP = 40
-local LINE = rgbm(1, 1, 1, 0.18)
+local CARD_W, ROW_H, COL_GAP, ROW_GAP = 168, 28, 50, 13
+local CARD_H = ROW_H * 2 + 1
+local UNIT = CARD_H + ROW_GAP
+local HEAD_H = 28
+local THIRD_GAP = 52
+local SCROLLBAR = 16
+local WIRE = T.hex('565b69')
 local SCROLL_FLAGS = (ui.WindowFlags and ui.WindowFlags.HorizontalScrollbar) or 0
 
 function M.roundName(size, round, third)
@@ -3371,170 +3542,164 @@ function M.watch(a, b)
   spectate.start(ia)
 end
 
--- Boton con el icono del ojo (como el HUD del espectador).
-function M.eyeButton(id, size, disabled)
-  local p = ui.getCursor()
-  local pressed = styledButton('##eye_' .. id, size, false, disabled)
-  if ui.itemHovered() then ui.setTooltip(I18N.get('comp.watch')) end
-  local center = p + size / 2
-  if not T.icon({ 'Eye' }, center, 16, disabled and C.dim or C.text) then
-    ui.setCursor(center - vec2(4, 8))
-    ui.textColored('o', C.text)
-  end
-  return pressed
-end
+-- ------------------------------------------------------------------ cuadro
+local function columnX(round) return round * (CARD_W + COL_GAP) end
+local function centerY(round, slot) return HEAD_H - ROW_GAP / 2 + (slot + 0.5) * 2 ^ round * UNIT end
 
-local function cardCenter(round, slot)
-  local unit = CARD_H + ROW_GAP
-  return vec2(round * (CARD_W + COL_GAP), HEAD_H + (slot + 0.5) * 2 ^ round * unit)
-end
-
-local function drawRow(battle, id, y, x)
-  local e = comp.entrant(id)
-  local color = C.text
-  if battle.winner ~= 0 then color = battle.winner == id and C.accentHi or C.dim end
-  local seed, name
+local function drawDriver(battle, id, x, y)
+  local cy = y + ROW_H / 2
   if id == 0 then
-    seed, name, color = '', battle.bye and I18N.get('comp.bye') or '—', C.dim
-  else
-    seed = e and e.seed > 0 and tostring(e.seed) or ''
-    name = comp.name(id)
+    K.text(battle.bye and I18N.get('comp.bye') or I18N.get('comp.to_be_decided'), x + 32, cy, 15, C.dim)
+    return
   end
+  local e = comp.entrant(id)
+  local decided, won = battle.winner ~= 0, battle.winner == id
   -- Marca de quien lidera la primera pasada (solo mientras no hay ganador).
-  if battle.winner == 0 and id ~= 0 and battle.leader == id and battle.a ~= 0 and battle.b ~= 0 then
-    ui.drawRectFilled(vec2(x + 2, y + 3), vec2(x + 5, y + 19), C.accentHi, 2)
+  if not decided and battle.leader == id and battle.a ~= 0 and battle.b ~= 0 then
+    K.rect(x + 3, cy - 8, 3, 16, C.accentHi, 1)
   end
-  ui.setCursor(vec2(x + 9, y + 3))
-  ui.textColored(seed, C.dim)
-  ui.pushClipRect(vec2(x + 32, y), vec2(x + CARD_W - 8, y + 22), true)
-  ui.setCursor(vec2(x + 32, y + 3))
-  ui.textColored(name, color)
-  ui.popClipRect()
+  if e and e.seed > 0 then K.text(tostring(e.seed), x + 11, cy, 13, C.dim) end
+  if won then K.icon('check', x + CARD_W - 16, cy, 14, T.hex('6fe09b')) end
+  K.text(comp.name(id), x + 32, cy, 15, decided and not won and C.faint or C.text, won and K.SEMIBOLD or nil,
+      CARD_W - 42 - (won and 20 or (battle.omt > 0 and not decided and 56 or 0)))
 end
 
-local function drawCard(battle, topLeft, judgeMode)
-  local x, y = topLeft.x, topLeft.y
-  ui.setCursor(topLeft)
-  if styledButton('##battle_' .. battle.id, vec2(CARD_W, CARD_H), data.selectedBattle == battle.id) then
-    data.selectedBattle = battle.id
-  end
+local function drawCard(battle, x, y)
   local called = data.state.calledBattle == battle.id
-  if called then
-    ui.drawRect(topLeft, topLeft + vec2(CARD_W, CARD_H), C.accentHi, 9, nil, 2)
+  local pressed, hovered = K.hit('battle_' .. battle.id, x, y, CARD_W, CARD_H)
+  if pressed then data.selectedBattle = battle.id end
+  K.rect(x, y, CARD_W, CARD_H, hovered and C.buttonHi or T.hex('22252f'), 8)
+  if called then K.rect(x, y, CARD_W, CARD_H, C.accentStrong, 8) end
+  K.line(x + 1, y + ROW_H + 0.5, x + CARD_W - 1, y + ROW_H + 0.5)
+  drawDriver(battle, battle.a, x, y)
+  drawDriver(battle, battle.b, x, y + ROW_H + 1)
+  if battle.omt > 0 and battle.winner == 0 then
+    K.pill(I18N.get('comp.omt_badge', battle.omt), x + CARD_W - 6, y + CARD_H / 2, 'amber')
   end
-  ui.drawLine(vec2(x + 6, y + CARD_H / 2), vec2(x + CARD_W - 6, y + CARD_H / 2), LINE, 1)
-  drawRow(battle, battle.a, y + 2, x)
-  drawRow(battle, battle.b, y + CARD_H / 2 + 1, x)
-  if battle.omt > 0 then
-    local label = I18N.get('comp.omt_badge', battle.omt)
-    ui.setCursor(vec2(x + CARD_W - T.textWidth(label) - 8, y + CARD_H / 2 - 9))
-    ui.textColored(label, C.accentHi)
+  if called then
+    K.outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, C.accentHi, 9, 2)
+  elseif data.selectedBattle == battle.id then
+    K.outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, C.dim, 9, 2)
   end
 end
 
--- Cuadro completo en una ventana hija de alto 'height'.
-function M.drawBracket(height, judgeMode)
+-- Dibuja el cuadro en (x, y) con un alto maximo. Devuelve la y inferior.
+function M.drawBracket(x, y, w, maxHeight)
   local b = data.state and data.state.bracket
-  if not b then return end
+  if not b then return y end
   local rounds, size = b.rounds, b.size
-  local unit = CARD_H + ROW_GAP
-  local contentW = rounds * (CARD_W + COL_GAP) - COL_GAP + 4
-  local contentH = HEAD_H + size / 2 * unit
-  local finalCenter = cardCenter(rounds - 1, 0)
-  local thirdTop = finalCenter.y + CARD_H / 2 + THIRD_GAP
   local third
   for _, battle in ipairs(b.battles) do
     if battle.third then third = battle end
   end
-  if third then contentH = math.max(contentH, thirdTop + CARD_H + 6) end
+  local thirdTop = centerY(rounds - 1, 0) + CARD_H / 2 + THIRD_GAP
+  local contentW = columnX(rounds) - COL_GAP
+  local contentH = HEAD_H + size / 2 * UNIT - ROW_GAP + 4
+  if third then contentH = math.max(contentH, thirdTop + CARD_H + 4) end
 
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.childWindow('cp_comp_bracket', vec2(-0.1, height), false, SCROLL_FLAGS, function()
-    local origin = vec2(8, 6)
+  -- 2 px de margen alrededor para que quepa el contorno de la batalla elegida.
+  local scrollsX = contentW > w
+  local height = math.min(contentH + (scrollsX and SCROLLBAR or 0), maxHeight)
+  local scrolls = scrollsX or contentH > height
+  K.child('cp_comp_bracket', x - 2, y, w + 4, height, scrolls and SCROLL_FLAGS or K.FIXED_FLAGS, function()
     for r = 0, rounds - 1 do
-      ui.setCursor(origin + vec2(r * (CARD_W + COL_GAP), 0))
-      ui.textColored(string.upper(M.roundName(size, r)), C.accentHi)
+      K.text(M.roundName(size, r), 2 + columnX(r), 10, 13, C.dim, K.SEMIBOLD)
     end
     -- Lineas primero, para que queden debajo de las tarjetas.
     for _, battle in ipairs(b.battles) do
       if not battle.third and battle.round < rounds - 1 then
-        local from = origin + cardCenter(battle.round, battle.slot) + vec2(CARD_W, 0)
-        local to = origin + cardCenter(battle.round + 1, math.floor(battle.slot / 2))
-        local midX = from.x + COL_GAP / 2
-        local color = battle.winner ~= 0 and C.accent or LINE
-        ui.drawLine(from, vec2(midX, from.y), color, 2)
-        ui.drawLine(vec2(midX, from.y), vec2(midX, to.y), color, 2)
-        ui.drawLine(vec2(midX, to.y), to, color, 2)
+        local fromX, fromY = 2 + columnX(battle.round) + CARD_W, centerY(battle.round, battle.slot)
+        local toX, toY = 2 + columnX(battle.round + 1), centerY(battle.round + 1, math.floor(battle.slot / 2))
+        local middle = fromX + COL_GAP / 2
+        K.line(fromX, fromY, middle, fromY, WIRE, 2)
+        K.line(middle, fromY, middle, toY, WIRE, 2)
+        K.line(middle, toY, toX, toY, WIRE, 2)
       end
     end
     for _, battle in ipairs(b.battles) do
       if not battle.third then
-        drawCard(battle, origin + cardCenter(battle.round, battle.slot) - vec2(0, CARD_H / 2), judgeMode)
+        drawCard(battle, 2 + columnX(battle.round), centerY(battle.round, battle.slot) - CARD_H / 2)
       end
     end
     if third then
-      local x = origin.x + (rounds - 1) * (CARD_W + COL_GAP)
-      ui.setCursor(vec2(x, origin.y + thirdTop - 20))
-      ui.textColored(string.upper(M.roundName(size, 0, true)), C.accentHi)
-      drawCard(third, vec2(x, origin.y + thirdTop), judgeMode)
+      local left = 2 + columnX(rounds - 1)
+      K.text(M.roundName(size, 0, true), left, thirdTop - 15, 13, C.dim, K.SEMIBOLD)
+      drawCard(third, left, thirdTop)
     end
-    -- Tamano del contenido para el scroll.
-    ui.setCursor(origin + vec2(contentW, contentH))
-    ui.dummy(vec2(1, 1))
+    if scrolls then
+      ui.setCursor(vec2(contentW + 3, contentH - 1)) -- tamano del contenido para el scroll
+      ui.dummy(vec2(1, 1))
+    end
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
+  return y + height
 end
 
--- Panel bajo el cuadro con la batalla seleccionada.
-function M.drawBattlePanel(judgeMode)
+-- ------------------------------------------------------------------ batalla elegida
+local function drawJudgeActions(battle, chaser, x, y, w)
+  local a, b = battle.a, battle.b
+  local locked = battle.blocked or comp.busy()
+  local called = data.state.calledBattle == battle.id
+  local counting = data.lights and os.clock() < data.lights.goAt + 1
+
+  if battle.blocked then
+    K.text(I18N.get('comp.third_first'), x, y + 9, 13, C.amberText, nil, w)
+    y = y + 26
+  end
+
+  local label = I18N.get('comp.watch_battle')
+  local width = K.buttonWidth(label, 36, 'eye')
+  if K.button('battle_watch', label, x, y, width, 36, { icon = 'eye' }) then M.watch(battle.leader, chaser) end
+  local left = x + width + 10
+  if called then
+    local text = I18N.get('comp.both_on_start')
+    K.pill(text, left + K.pillWidth(text), y + 18, 'red')
+  else
+    label = I18N.get('comp.call_battle')
+    if K.button('battle_call', label, left, y, K.buttonWidth(label, 36), 36, { kind = 'primary', disabled = locked }) then
+      comp.callBattle(battle.id)
+    end
+  end
+  if K.buttonRight('battle_go', I18N.get('comp.go'), x + w, y, 36,
+      { kind = called and 'primary' or 'default', disabled = not called or counting or comp.busy() }) then
+    comp.go()
+  end
+  y = y + 48
+
+  K.text(I18N.get('comp.who_wins'), x, y + 9, 13, C.dim)
+  y = y + 28
+  local omtLabel = I18N.get('comp.omt')
+  local omtW = K.buttonWidth(omtLabel, 46)
+  local side = (w - omtW - 20) / 2
+  if K.button('win_a', comp.name(a), x, y, side, 46, { disabled = locked }) then comp.winner(battle.id, 0) end
+  if K.button('battle_omt', omtLabel, x + side + 10, y, omtW, 46, { disabled = comp.busy() }) then comp.omt(battle.id) end
+  if K.button('win_b', comp.name(b), x + side + omtW + 20, y, side, 46, { disabled = locked }) then comp.winner(battle.id, 1) end
+  return y + 46
+end
+
+-- Panel bajo el cuadro con la batalla elegida. Devuelve la y inferior.
+function M.drawBattlePanel(x, y, w, judgeMode)
   local battle = comp.battle(data.selectedBattle)
   if not battle then
-    smallText(I18N.get('comp.select_battle'))
-    return
+    K.text(I18N.get('comp.select_battle'), x, y + 12, 15, C.dim)
+    return y + 24
   end
-  local size = data.state.bracket.size
   local a, b = battle.a, battle.b
-  sectionTitle(M.roundName(size, battle.round, battle.third) .. '  ·  ' .. comp.name(a) .. '  vs  ' .. comp.name(b), C.accentHi)
-
-  if battle.winner ~= 0 then
-    smallText(battle.bye and I18N.get('comp.bye_pass', comp.name(battle.winner))
-        or I18N.get('comp.battle_won', comp.name(battle.winner)), C.text)
-    return
-  end
-  if a == 0 or b == 0 then
-    smallText(I18N.get('comp.battle_waiting'))
-    return
-  end
+  local title, note = M.roundName(data.state.bracket.size, battle.round, battle.third), nil
   local chaser = battle.leader == a and b or a
-  smallText(I18N.get('comp.battle_order', comp.name(battle.leader), comp.name(chaser)), C.text)
-  if battle.omt > 0 then smallText(I18N.get('comp.omt_count', battle.omt), C.accentHi) end
-  if not judgeMode then return end
-  if battle.blocked then smallText(I18N.get('comp.third_first'), C.accentHi) end
-
-  local called = data.state.calledBattle == battle.id
-  local gap = 6
-  ui.dummy(vec2(0, 2))
-  local w = (ui.availableSpaceX() - 34 - gap * 2) / 2
-  if M.eyeButton('battle_' .. battle.id, vec2(34, 32)) then M.watch(battle.leader, chaser) end
-  ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.call') .. '##battle_call', vec2(w, 32), called, battle.blocked or comp.busy()) then
-    comp.callBattle(battle.id)
+  local open = battle.winner == 0 and a ~= 0 and b ~= 0
+  if a ~= 0 and b ~= 0 then title = I18N.get('comp.versus', comp.name(a), comp.name(b)) end
+  if battle.winner ~= 0 then
+    note = I18N.get(battle.bye and 'comp.bye_pass' or 'comp.battle_won', comp.name(battle.winner))
+  elseif open then
+    note = I18N.get('comp.battle_order', comp.name(battle.leader), comp.name(chaser))
+  else
+    note = I18N.get('comp.battle_waiting')
   end
-  ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.go') .. '##battle_go', vec2(w, 32), true, not called or comp.busy()) then comp.go() end
-
-  local w3 = (ui.availableSpaceX() - gap * 2) / 3
-  if styledButton(I18N.get('comp.wins', comp.name(a)) .. '##win_a', vec2(w3, 34), false, battle.blocked or comp.busy()) then
-    comp.winner(battle.id, 0)
-  end
-  ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.wins', comp.name(b)) .. '##win_b', vec2(w3, 34), false, battle.blocked or comp.busy()) then
-    comp.winner(battle.id, 1)
-  end
-  ui.sameLine(0, gap)
-  if styledButton(I18N.get('comp.omt') .. '##omt', vec2(w3, 34), true, comp.busy()) then comp.omt(battle.id) end
+  local right = x + w
+  if battle.omt > 0 and open then right = K.pill(I18N.get('comp.omt_count', battle.omt), right, y + 22, 'amber') - 10 end
+  y = K.heading(title, note, x, y, right - x)
+  if not judgeMode or not open then return y end
+  return drawJudgeActions(battle, chaser, x, y + 12, w)
 end
 
 return M
@@ -3552,223 +3717,182 @@ local admin = import('features/admin')
 local qualifying = import('ui/comp_qualifying')
 local bracket = import('ui/comp_bracket')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 local data = comp.data
 
-local WIDTH = 620
-local MIN_H = 54
-local PAD = vec2(14, 10)
-local HEADER_H = 40      -- zona de arrastre (la cabecera, sin los botones de la derecha)
-local BUTTONS_W = 2 * 30 + 6 + PAD.x
+local WIDTH, HEADER_H, PAD = 640, 52, 18
+local ROW_H, NOTE_H = 40, 28
+local PHASES = { registration = 1, qualifying = 2, bracket = 3, finished = 4 }
 
 -- Posicion en pixeles (esquina superior izquierda), guardada en CSP entre sesiones.
 local stored = ac.storage({ posX = 24, posY = 90 }, 'clippingPoint.compJudge.')
-local function validNumber(v, default)
-  if type(v) ~= 'number' or v ~= v or v == math.huge or v == -math.huge then return default end
-  return v
-end
-local pos = vec2(validNumber(stored.posX, 24), validNumber(stored.posY, 90))
-local dragging = false
-
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
-
--- Arrastre por la cabecera (mismo patron que el menu principal, ver ui/menu.lua). La ventana
--- nunca se sale de la pantalla; se guarda la posicion al soltar.
-local function updatePosition(height)
-  local sw, sh = screenSize()
-  local maxX, maxY = math.max(0, sw - WIDTH), math.max(0, sh - height)
-  local mouse = ui.mousePos()
-  local overHeader = mouse.x >= pos.x and mouse.x <= pos.x + WIDTH - BUTTONS_W
-      and mouse.y >= pos.y and mouse.y <= pos.y + HEADER_H
-  if not dragging and overHeader and ui.mouseClicked(ui.MouseButton.Left) then
-    dragging = true
-  end
-  if dragging then
-    if ui.mouseDown(ui.MouseButton.Left) then
-      local delta = ui.mouseDelta()
-      pos.x, pos.y = pos.x + delta.x, pos.y + delta.y
-    else
-      dragging = false
-      stored.posX, stored.posY = pos.x, pos.y
-    end
-  end
-  pos.x = math.max(0, math.min(maxX, pos.x))
-  pos.y = math.max(0, math.min(maxY, pos.y))
-end
-
-local PHASE_KEYS = {
-  registration = 'comp.phase_registration',
-  qualifying = 'comp.phase_qualifying',
-  bracket = 'comp.phase_bracket',
-  finished = 'comp.phase_finished',
-}
+local window = { x = K.validNumber(stored.posX, 24), y = K.validNumber(stored.posY, 90), dragging = false }
+local height = 600 -- el del contenido del ultimo fotograma
 
 local function header(judgeMode)
-  local title = (judgeMode and I18N.get('comp.judge_title') or I18N.get('tab.competition'))
-      .. '  ·  ' .. I18N.get(PHASE_KEYS[comp.phase()] or 'comp.phase_none')
-  local y = ui.getCursor().y
-  ui.setCursor(vec2(PAD.x, y + 6))
-  ui.textColored(string.upper(title), C.accentHi)
-  -- Minimizar y cerrar, arriba a la derecha.
-  ui.setCursor(vec2(WIDTH - PAD.x - 2 * 30 - 6, y))
-  if styledButton((data.judgeMin and '+' or '-') .. '##comp_min', vec2(30, 28), false) then
-    data.judgeMin = not data.judgeMin
-  end
-  ui.sameLine(0, 6)
-  if styledButton('x##comp_close', vec2(30, 28), false) then
+  K.text(I18N.get(judgeMode and 'comp.judge_title' or 'comp.heading'), PAD, HEADER_H / 2, 19, C.text, K.SEMIBOLD, WIDTH - 130)
+  if K.buttonRight('comp_close', '', WIDTH - 12, 11, 30, { icon = 'close' }) then
     if judgeMode then data.judgeOpen = false else data.viewerOpen = false end
   end
-  ui.setCursor(vec2(PAD.x, y + 34))
-end
-
--- Barra fija del juez: quien esta llamado a la salida y el boton de SALIDA (semaforo para todos).
-local function calledBar()
-  local s = data.state
-  local text
-  if s.phase == 'qualifying' and s.calledEntrant ~= 0 then
-    text = comp.name(s.calledEntrant)
-  elseif s.phase == 'bracket' and s.calledBattle ~= 0 then
-    local b = comp.battle(s.calledBattle)
-    if b then
-      local chaser = b.leader == b.a and b.b or b.a
-      text = comp.name(b.leader) .. '  vs  ' .. comp.name(chaser)
-    end
+  if K.button('comp_min', '', WIDTH - 78, 11, 30, 30, { icon = data.judgeMin and 'plus' or 'minus' }) then
+    data.judgeMin = not data.judgeMin
   end
-  if not text then return end
-  local w = ui.availableSpaceX()
-  ui.pushStyleColor(ui.StyleColor.ChildBg, C.surface)
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.childWindow('cp_comp_called', vec2(w, 46), false, function()
-    ui.setCursor(vec2(10, 6))
-    ui.pushFont(ui.Font.Small)
-    ui.textColored(I18N.get('comp.on_start'), C.dim)
-    ui.popFont()
-    ui.setCursor(vec2(10, 22))
-    ui.textColored(text, C.accentHi)
-    local counting = data.lights and os.clock() < data.lights.goAt + 1
-    ui.setCursor(vec2(w - 150, 7))
-    if styledButton(I18N.get('comp.go') .. '##bar_go', vec2(140, 32), true, counting or comp.busy()) then comp.go() end
-  end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-  ui.dummy(vec2(0, 4))
+  if not data.judgeMin then K.line(0, HEADER_H, WIDTH, HEADER_H) end
 end
 
-local function registration(judgeMode)
-  local s = data.state
-  local list = s.entrants or {}
-  sectionTitle(I18N.get('comp.registered', #list), C.accentHi)
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.childWindow('cp_comp_reg', vec2(-0.1, math.max(80, ui.availableSpaceY() - (judgeMode and 120 or 10))), false, function()
-    if #list == 0 then
-      ui.dummy(vec2(0, 6))
-      ui.indent(8)
-      smallText(I18N.get('comp.no_entrants'))
-      ui.unindent(8)
-    end
-    for n, e in ipairs(list) do
-      local y = (n - 1) * 32 + 4
-      ui.setCursor(vec2(10, y + 7))
-      ui.textColored(e.name, e.sessionId < 0 and C.dim or C.text)
-      if judgeMode then
-        ui.setCursor(vec2(ui.windowSize().x - 46, y + 2))
-        if styledButton('x##reg_rm_' .. e.id, vec2(28, 26), false, comp.busy()) then comp.remove(e.id) end
-        if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
-      end
-    end
-    ui.setCursor(vec2(0, #list * 32 + 8))
-    ui.dummy(vec2(1, 1))
-  end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-  if not judgeMode then return end
+-- Barra de accion al pie de la ventana. draw(x, y, w) devuelve su alto.
+local function footer(y, draw)
+  K.line(0, y, WIDTH, y)
+  return y + draw(PAD, y, WIDTH - PAD * 2)
+end
 
-  -- Quien ha rechazado (solo los que siguen conectados).
+-- Piloto llamado a la salida en la clasificacion, con el boton para dar la salida (semaforo).
+local function calledCard(x, y, w)
+  local id = data.state.calledEntrant
+  if id == 0 then return y end
+  K.card(x, y, w, 70, C.accentStrong)
+  local counting = data.lights and os.clock() < data.lights.goAt + 1
+  local go, left = K.buttonRight('called_go', I18N.get('comp.go'), x + w - 14, y + 12, 46,
+      { kind = 'primary', disabled = counting or comp.busy() })
+  local watch, watchLeft = K.buttonRight('called_watch', I18N.get('comp.watch_short'), left - 10, y + 20, 30, { icon = 'eye' })
+  K.text(I18N.get('comp.on_start'), x + 14, y + 22, 13, C.dim)
+  K.text(comp.name(id), x + 14, y + 44, 19, C.text, K.SEMIBOLD, watchLeft - x - 26)
+  if go then comp.go() elseif watch then bracket.watch(id) end
+  return y + 82
+end
+
+-- Quien ha rechazado la invitacion (solo los que siguen conectados).
+local function declinedNames()
   local names = {}
-  for _, sid in ipairs(s.declined or {}) do
+  for _, sid in ipairs(data.state.declined or {}) do
     for i = 1, ac.getSim().carsCount - 1 do
       local car = ac.getCar(i)
       if car and car.isConnected and car.sessionID == sid then names[#names + 1] = ac.getDriverName(i) end
     end
   end
-  if #names > 0 then smallText(I18N.get('comp.declined_list', table.concat(names, ', '))) end
-  smallText(I18N.get('comp.registration_hint'))
-  ui.dummy(vec2(0, 4))
-  if styledButton(I18N.get('comp.start_qualifying') .. '##start_q', vec2(-0.1, 36), true, #list < 2 or comp.busy()) then
-    comp.startQualifying()
-  end
+  return names
 end
 
-local function finished(judgeMode)
+local function registration(x, y, w, room, judgeMode)
+  local list = data.state.entrants or {}
+  K.text(I18N.get(#list == 1 and 'comp.registered_one' or 'comp.registered', #list), x, y + 10, 15, C.text, K.SEMIBOLD)
+  y = y + 32
+  if #list == 0 then
+    y = K.notice('reg_empty', I18N.get('comp.no_entrants'), nil, x, y, w)
+  else
+    local contentH = #list * (ROW_H + 4) - 4
+    local listH = math.min(contentH, room - 170)
+    K.list('cp_comp_reg', x, y, w, listH, contentH, function(width)
+      for n, e in ipairs(list) do
+        local rowY = (n - 1) * (ROW_H + 4)
+        K.rect(0, rowY, width, ROW_H, C.card, 8)
+        local right = width - 8
+        if judgeMode then
+          local pressed
+          pressed, right = K.buttonRight('reg_remove_' .. e.id, I18N.get('comp.remove'), right, rowY + 6, 28, { disabled = comp.busy() })
+          if pressed then comp.remove(e.id) end
+        end
+        local offline = e.sessionId < 0
+        K.text(offline and e.name .. ' ' .. I18N.get('comp.offline') or e.name, 12, rowY + ROW_H / 2, 15,
+            offline and C.dim or C.text, K.SEMIBOLD, right - 24)
+      end
+    end)
+    y = y + listH
+  end
+  if not judgeMode then return y + 16 end
+
+  local declined = declinedNames()
+  if #declined > 0 then
+    K.text(I18N.get('comp.declined_list', table.concat(declined, ', ')), x, y + 20, 13, C.dim, nil, w)
+    y = y + 22
+  end
+  return footer(y + 16, function(fx, fy, fw)
+    local pressed, left = K.buttonRight('start_qualifying', I18N.get('comp.start_qualifying'), fx + fw, fy + 14, 36,
+        { kind = 'primary', disabled = #list < 2 or comp.busy() })
+    K.pair(I18N.get('comp.registration_ready'), I18N.get('comp.registration_hint'), fx, fy + 32, left - fx - 12)
+    if pressed then comp.startQualifying() end
+    return 64
+  end)
+end
+
+local MEDALS = { T.hex('ffcc33'), T.hex('ccd0d8'), T.hex('cc8040') }
+
+local function finished(x, y, w, room, judgeMode)
   local podium = data.state.bracket and data.state.bracket.podium or {}
-  sectionTitle(I18N.get('comp.podium_title'), C.accentHi)
+  local width = (w - 20) / 3
   for n = 1, 3 do
     if podium[n] and podium[n] ~= 0 then
-      smallText(string.format('%d.  %s', n, comp.name(podium[n])), n == 1 and C.accentHi or C.text)
+      local left = x + (n - 1) * (width + 10)
+      K.card(left, y, width, 44)
+      ui.drawCircleFilled(vec2(left + 24, y + 22), 12, MEDALS[n], 24)
+      K.textCenter(tostring(n), left + 24, y + 22, 14, C.capText, K.BOLD)
+      K.text(comp.name(podium[n]), left + 46, y + 22, 15, C.text, K.SEMIBOLD, width - 56)
     end
   end
-  ui.dummy(vec2(0, 4))
-  bracket.drawBracket(math.max(120, ui.availableSpaceY() - (judgeMode and 50 or 6)), false)
-  if judgeMode then
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('comp.close_competition') .. '##close_comp', vec2(-0.1, 34), true, comp.busy()) then comp.close() end
-  end
+  y = bracket.drawBracket(x, y + 60, w, room - 60 - (judgeMode and 80 or 16)) + 16
+  if not judgeMode then return y end
+  return footer(y, function(fx, fy, fw)
+    local pressed, left = K.buttonRight('close_competition', I18N.get('comp.close_competition'), fx + fw, fy + 14, 36,
+        { kind = 'primary', disabled = comp.busy() })
+    K.pair(I18N.get('comp.finished'), I18N.get('comp.finished_note'), fx, fy + 32, left - fx - 12)
+    if pressed then comp.close() end
+    return 64
+  end)
 end
 
-local function body(judgeMode)
+-- Dibuja el contenido segun la fase. bottom = limite inferior de la ventana. Devuelve la y inferior.
+local function body(judgeMode, bottom)
+  local x, w, y = PAD, WIDTH - PAD * 2, HEADER_H + 14
   local phase = comp.phase()
+  K.steps(comp.phaseNames(), PHASES[phase] or 0, x, y, w)
+  y = y + 41
   if judgeMode and not admin.data.isAdmin then
-    smallText(I18N.get('comp.judge_need_admin'), C.accentHi)
-    ui.dummy(vec2(0, 4))
+    y = K.notice('judge_admin', I18N.get('comp.judge_need_admin'), nil, x, y, w) + 12
   end
-  if judgeMode then calledBar() end
+
   if phase == 'registration' then
-    registration(judgeMode)
+    return registration(x, y, w, bottom - y, judgeMode)
   elseif phase == 'qualifying' then
-    local reserve = judgeMode and 210 or 6
-    qualifying.drawTable(math.max(120, ui.availableSpaceY() - reserve), judgeMode)
-    if judgeMode then qualifying.drawClose() end
+    if judgeMode then y = calledCard(x, y, w) end
+    y = qualifying.drawTable(x, y, w, math.max(150, bottom - y - (judgeMode and 124 or 16)), judgeMode) + 16
+    return judgeMode and footer(y, qualifying.drawBar) or y
   elseif phase == 'bracket' then
-    bracket.drawBracket(math.max(140, ui.availableSpaceY() - (judgeMode and 170 or 80)), judgeMode)
-    ui.dummy(vec2(0, 4))
-    bracket.drawBattlePanel(judgeMode)
+    y = bracket.drawBracket(x, y, w, math.max(150, bottom - y - (judgeMode and 260 or 90))) + 16
+    K.line(0, y, WIDTH, y)
+    return bracket.drawBattlePanel(x, y + 16, w, judgeMode) + 18
   elseif phase == 'finished' then
-    finished(judgeMode)
+    return finished(x, y, w, bottom - y, judgeMode)
   end
+  return y
 end
 
 function M.draw()
-  core.state.typing = false -- lo vuelve a poner un campo de puntos activo (ui/comp_qualifying)
   local judgeMode = comp.isJudge()
   local show = (judgeMode and data.judgeOpen) or (not judgeMode and data.viewerOpen)
   if not show or not comp.exists() then
-    dragging = false
+    window.dragging = false
     return
   end
 
-  local _, sh = screenSize()
-  local height = data.judgeMin and MIN_H or math.min(math.max(420, sh - 180), 780)
-  updatePosition(height)
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, PAD)
-  ui.toolWindow('clippingpoint/comp_judge', pos, vec2(WIDTH, height), false, true, function()
+  -- Los errores y avisos del menu no se verian con el menu cerrado: van en una linea al pie.
+  local state = core.state
+  local note = not state.open and not data.judgeMin and state.message ~= '' and os.clock() - state.messageTime < 6
+      and state.message or nil
+
+  local _, sh = K.screenSize()
+  local maxH = math.min(sh - 40, 940)
+  local h = data.judgeMin and HEADER_H or math.min(height, maxH) + (note and NOTE_H or 0)
+  if K.drag(window, WIDTH, h, HEADER_H, 90) then stored.posX, stored.posY = window.x, window.y end
+  K.window('clippingpoint/comp_judge', window.x, window.y, WIDTH, h, nil, function()
     header(judgeMode)
-    if not data.judgeMin then body(judgeMode) end
+    if data.judgeMin then return end
+    height = body(judgeMode, maxH)
+    if note then K.text(note, PAD, h - NOTE_H / 2, 13, C.dim, nil, WIDTH - PAD * 2) end
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M
@@ -3777,171 +3901,135 @@ end
 -- ===== modulo: ui/comp_overlay (src/ui/comp_overlay.lua) =====
 __modules['ui/comp_overlay'] = function()
 -- Ventanas de la competicion que ve cualquier jugador aunque el menu este cerrado:
--- invitacion (unirse / rechazar), avisos de las decisiones del juez, semaforo de salida y podio.
+-- invitacion (participar / ahora no), avisos de las decisiones del juez, semaforo de salida y podio.
 local comp = import('features/competition')
-local mapvote = import('features/mapvote')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 local data = comp.data
 
-local LIGHT_OFF = rgbm(0.18, 0.05, 0.05, 1)
-local LIGHT_RED = rgbm(1.00, 0.15, 0.12, 1)
-local LIGHT_GO = rgbm(0.25, 0.95, 0.40, 1)
-local MEDALS = {
-  rgbm(1.00, 0.80, 0.20, 1), -- oro
-  rgbm(0.80, 0.82, 0.86, 1), -- plata
-  rgbm(0.80, 0.50, 0.25, 1), -- bronce
-}
-
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
-
-local function window(id, pos, size, border, bg, fn)
-  ui.pushStyleColor(ui.StyleColor.WindowBg, bg or C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, border or C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow(id, pos, size, false, true, fn)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
-end
-
-local function centeredText(text, width, y, color, size)
-  if size and ui.dwriteTextAligned then
-    ui.setCursor(vec2(0, y))
-    ui.dwriteTextAligned(text, size, ui.Alignment.Center, ui.Alignment.Center, vec2(width, size * 1.4), false, color)
-    return
-  end
-  ui.setCursor(vec2((width - T.textWidth(text)) / 2, y))
-  ui.textColored(text, color)
-end
-
 -- ------------------------------------------------------------------ invitacion
-local function drawInvite(sw)
+local INVITE_W = 440
+
+local function drawInvite()
   if not comp.showInvite() then return end
-  local width, height, margin = 370, 150, 32
-  -- Debajo de la votacion de circuito si hay una abierta (misma esquina).
-  local status = mapvote.data.status
-  local top = margin + ((status and status.active) and 200 or 0)
-  window('clippingpoint/comp_invite', vec2(math.max(margin, sw - width - margin), top), vec2(width, height), nil, nil, function()
-    sectionTitle(I18N.get('comp.invite_title'), C.accentHi)
-    smallText(I18N.get('comp.invite_text', comp.judgeName()), C.text)
-    ui.dummy(vec2(0, 6))
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('comp.join') .. '##invite_join', vec2(w, 34), true, comp.busy()) then comp.join() end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('comp.decline') .. '##invite_decline', vec2(w, 34), false, comp.busy()) then comp.decline() end
+  local text = I18N.get('comp.invite_text', comp.judgeName())
+  local textH = K.wrapHeight(text, INVITE_W - 40, 15)
+  local height = 108 + textH
+  local x, y = K.placeRight(INVITE_W, height)
+  K.window('clippingpoint/comp_invite', x, y, INVITE_W, height, nil, function()
+    K.edge(height, C.accent)
+    K.text(I18N.get('comp.invite_title'), 22, 27, 19, C.text, K.SEMIBOLD, INVITE_W - 40)
+    K.wrap(text, 22, 44, INVITE_W - 40, 15, C.dim)
+    local half, top = (INVITE_W - 50) / 2, 58 + textH
+    if K.button('invite_join', I18N.get('comp.join'), 22, top, half, 36, { kind = 'primary', disabled = comp.busy() }) then comp.join() end
+    if K.button('invite_decline', I18N.get('comp.decline'), 32 + half, top, half, 36, { disabled = comp.busy() }) then comp.decline() end
   end)
 end
 
 -- ------------------------------------------------------------------ avisos
 local NOTICE_W, NOTICE_H, NOTICE_GAP = 480, 40, 6
 
-local function drawNotices(sw)
+local function drawNotices()
   local list = data.notices
   if #list == 0 then return end
-  local height = #list * (NOTICE_H + NOTICE_GAP) - NOTICE_GAP + 20
-  local pos = vec2((sw - NOTICE_W) / 2, 24)
-  ui.pushStyleColor(ui.StyleColor.WindowBg, rgbm(0, 0, 0, 0))
-  ui.pushStyleColor(ui.StyleColor.Border, rgbm(0, 0, 0, 0))
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('clippingpoint/comp_notices', pos, vec2(NOTICE_W, height), false, true, function()
+  local height = #list * (NOTICE_H + NOTICE_GAP) - NOTICE_GAP
+  local x, y = K.placeCenter(NOTICE_W, height)
+  local clear = rgbm(0, 0, 0, 0)
+  K.window('clippingpoint/comp_notices', x, y, NOTICE_W, height, { bg = clear, border = clear, passive = true }, function()
     local now = os.clock()
     for n, item in ipairs(list) do
-      local y = (n - 1) * (NOTICE_H + NOTICE_GAP)
+      local top = (n - 1) * (NOTICE_H + NOTICE_GAP)
       -- Entra y sale con un fundido corto.
       local left = item.time - (now - item.at)
-      local fade = math.max(0, math.min(1, (now - item.at) / 0.2, left / 0.5))
-      local bg = rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.85) * fade)
-      local border = item.mine and C.accentHi or C.accent
-      ui.drawRectFilled(vec2(0, y), vec2(NOTICE_W, y + NOTICE_H), bg, 10)
-      ui.drawRect(vec2(0, y), vec2(NOTICE_W, y + NOTICE_H), rgbm(border.r, border.g, border.b, border.mult * fade), 10, nil, item.mine and 2 or 1)
-      -- Barra de acento a la izquierda, como las secciones del menu.
-      ui.drawRectFilled(vec2(0, y), vec2(5, y + NOTICE_H), rgbm(border.r, border.g, border.b, fade), 10)
-      local color = item.mine and C.accentHi or C.text
-      ui.pushClipRect(vec2(12, y), vec2(NOTICE_W - 10, y + NOTICE_H), true)
-      ui.setCursor(vec2(16, y + (NOTICE_H - 18) / 2))
-      ui.textColored(item.text, rgbm(color.r, color.g, color.b, fade))
-      ui.popClipRect()
+      K.setFade(math.max(0, math.min(1, (now - item.at) / 0.2, left / 0.5)))
+      K.rect(0, top, NOTICE_W, NOTICE_H, rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.85)), 10)
+      if item.mine then K.rect(0, top, NOTICE_W, NOTICE_H, C.accentStrong, 10) end
+      K.outline(0, top, NOTICE_W, NOTICE_H, item.mine and C.accentHi or C.border, 10, item.mine and 2 or 1)
+      K.text(item.text, 18, top + NOTICE_H / 2, 15, C.text, item.mine and K.SEMIBOLD or nil, NOTICE_W - 36)
     end
+    K.setFade(1)
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(2)
 end
 
 -- ------------------------------------------------------------------ semaforo
--- 1 s de "preparados" con las luces apagadas, una luz roja por segundo y GO en verde.
+-- 1 s de "preparados" con las luces apagadas, una luz roja por segundo y salida en verde.
+local LIGHTS_W, LIGHTS_H = 440, 192
+local LIGHT_OFF, LIGHT_RED, LIGHT_GO = T.hex('33191b'), T.hex('ff2b2b'), T.hex('40f266')
+
+-- "Lidera X" o "Persigue X" a partir de left. Devuelve la x final.
+local function drawRole(role, name, left)
+  left = left + K.text(role, left, 163, 17, C.dim) + 6
+  return left + K.text(name, left, 163, 17, C.text, K.SEMIBOLD, 130)
+end
+
 local function drawLights(sw, sh)
   local l = data.lights
   if not l then return end
-  local t = os.clock() - l.goAt -- negativo antes del GO
+  local t = os.clock() - l.goAt -- negativo antes de la salida
   if t < -4 then return end
-  local width, height = 360, 150
-  local pos = vec2((sw - width) / 2, sh * 0.22)
   local go = t >= 0
-  window('clippingpoint/comp_lights', pos, vec2(width, height), go and LIGHT_GO or C.accent, nil, function()
-    local title
-    if go then
-      title = I18N.get('comp.lights_go')
-    elseif t < -3 then
-      title = I18N.get('comp.lights_ready')
-    else
-      title = tostring(math.ceil(-t))
-    end
-    local r, gap = 22, 30
-    local cy = 50
-    local total = 3 * r * 2 + 2 * gap
-    local x0 = (width - total) / 2 + r
+  K.window('clippingpoint/comp_lights', (sw - LIGHTS_W) / 2, sh * 0.185, LIGHTS_W, LIGHTS_H,
+      { border = go and LIGHT_GO or C.border, passive = true }, function()
+    local center = LIGHTS_W / 2
     for n = 1, 3 do
-      local on = go or t >= -3 + (n - 1)
-      local color = go and LIGHT_GO or (on and LIGHT_RED or LIGHT_OFF)
-      ui.drawCircleFilled(vec2(x0 + (n - 1) * (2 * r + gap), cy), r, color, 32)
+      local on = t >= -3 + (n - 1)
+      ui.drawCircleFilled(vec2(center + (n - 2) * 90, 52), 32, go and LIGHT_GO or (on and LIGHT_RED or LIGHT_OFF), 48)
     end
-    centeredText(title, width, 92, go and LIGHT_GO or C.text, 30)
-    local who = comp.name(l.a)
-    if l.b ~= 0 then who = who .. '  ·  ' .. comp.name(l.b) end
-    centeredText(who, width, 128, C.dim)
+    local title = tostring(math.ceil(-t))
+    if go then title = I18N.get('comp.lights_go') elseif t < -3 then title = I18N.get('comp.lights_ready') end
+    K.textCenter(title, center, 119, 44, go and LIGHT_GO or C.text, K.BOLD, LIGHTS_W - 40)
+
+    local first = K.fit(comp.name(l.a), 130, 17, K.SEMIBOLD)
+    if l.b == 0 then
+      K.textCenter(first, center, 163, 17, C.text, K.SEMIBOLD)
+      return
+    end
+    local second = K.fit(comp.name(l.b), 130, 17, K.SEMIBOLD)
+    local leads, chases = I18N.get('comp.leads'), I18N.get('comp.chases')
+    local total = K.measure(leads, 17) + K.measure(first, 17, K.SEMIBOLD) + K.measure(chases, 17)
+        + K.measure(second, 17, K.SEMIBOLD) + 12 + 18
+    drawRole(chases, second, drawRole(leads, first, center - total / 2) + 18)
   end)
 end
 
 -- ------------------------------------------------------------------ podio
+local PODIUM_W, PODIUM_H = 520, 226
+-- De izquierda a derecha: segundo, primero y tercero.
+local STEPS = {
+  { place = 2, height = 84, color = T.hex('ccd0d8') },
+  { place = 1, height = 120, color = T.hex('ffcc33') },
+  { place = 3, height = 60, color = T.hex('cc8040') },
+}
+
 local function drawPodium(sw, sh)
   if not comp.podiumVisible() then return end
   local podium = data.state and data.state.bracket and data.state.bracket.podium or {}
   if #podium == 0 then return end
-  local width, height = 420, 210
-  window('clippingpoint/comp_podium', vec2((sw - width) / 2, sh * 0.18), vec2(width, height), C.accentHi, nil, function()
-    centeredText(I18N.get('comp.podium_title'), width, 8, C.accentHi, 26)
-    for n = 1, 3 do
-      local id = podium[n]
+  K.window('clippingpoint/comp_podium', (sw - PODIUM_W) / 2, sh * 0.15, PODIUM_W, PODIUM_H, { passive = true }, function()
+    K.textCenter(I18N.get('comp.podium_title'), PODIUM_W / 2, 32, 24, C.text, K.SEMIBOLD)
+    local width = (PODIUM_W - 68) / 3
+    for n, step in ipairs(STEPS) do
+      local id = podium[step.place]
       if id and id ~= 0 then
-        local y = 56 + (n - 1) * 46
-        ui.drawCircleFilled(vec2(60, y + 16), 15, MEDALS[n], 24)
-        ui.setCursor(vec2(55, y + 7))
-        ui.textColored(tostring(n), rgbm(0.1, 0.1, 0.1, 1))
-        ui.setCursor(vec2(90, y + 4))
-        ui.pushFont(ui.Font.Title)
-        ui.textColored(comp.name(id), comp.isMe(id) and C.accentHi or C.text)
-        ui.popFont()
+        local x, top = 24 + (n - 1) * (width + 10), PODIUM_H - step.height
+        K.textCenter(comp.name(id), x + width / 2, top - 18, 17, comp.isMe(id) and C.accentHi or C.text, K.SEMIBOLD, width)
+        ui.drawRectFilled(vec2(x, top), vec2(x + width, PODIUM_H), step.color, 8, ui.CornerFlags and ui.CornerFlags.Top or nil)
+        K.textCenter(tostring(step.place), x + width / 2, top + 26, 32, C.capText, K.BOLD)
       end
     end
   end)
 end
 
 function M.draw()
-  local sw, sh = screenSize()
-  drawInvite(sw)
+  local sw, sh = K.screenSize()
+  drawInvite()
   drawLights(sw, sh)
   drawPodium(sw, sh)
-  drawNotices(sw)
+  drawNotices()
 end
 
 return M
@@ -3949,28 +4037,25 @@ end
 
 -- ===== modulo: ui/comp_qualifying (src/ui/comp_qualifying.lua) =====
 __modules['ui/comp_qualifying'] = function()
--- Tabla de la clasificacion: posicion, piloto, las dos pasadas y la mejor. El juez ademas puede
--- escribir los puntos, desempatar (flecha), poner al piloto en camara, llamarlo a la salida,
--- quitarlo y cerrar la clasificacion eligiendo el cuadro.
+-- Tabla de la clasificacion: posicion, piloto, las dos pasadas y la mejor. El juez ademas escribe los
+-- puntos, llama a los pilotos a la salida, desempata con la flecha y, en el menu de cada fila, pone
+-- al piloto en camara o lo quita. Debajo, la barra para generar el cuadro.
 local core = import('core')
 local comp = import('features/competition')
 local bracket = import('ui/comp_bracket')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 local data = comp.data
 
-local ROW_H = 32
-local GAP = 6
-local INPUT_W = 60
+local ROW_H, HEAD_H, MENU_H = 38, 28, 40
+local INPUT_W, INPUT_H = 64, 30
 local DECIMAL = (ui.InputTextFlags and ui.InputTextFlags.CharsDecimal) or 0
 
-local function itemActive()
-  local ok, v = pcall(ui.itemActive)
-  return ok and v == true
-end
+local menuFor = nil -- id del piloto con el menu de la fila abierto
 
 -- Envia una pasada si el valor escrito es valido y distinto del que ya tiene el servidor.
 -- Enter y salir del campo pueden enviar lo mismo dos veces antes de que llegue el estado: se ignora
@@ -3991,7 +4076,7 @@ local function commit(e, run, text)
   comp.score(e.id, run, v >= 0 and v or false)
 end
 
-local function scoreInput(e, run)
+local function scoreInput(e, run, x, y)
   local key = e.id .. '_' .. run
   local current = run == 1 and e.q1 or e.q2
   -- El campo se rellena con lo que dice el servidor solo cuando ese valor cambia (y no se esta
@@ -4000,17 +4085,9 @@ local function scoreInput(e, run)
     data.inputs[key] = current >= 0 and string.format('%.1f', current / 10) or ''
     data.synced[key] = current
   end
-  ui.setNextItemWidth(INPUT_W)
-  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surface)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 7)
-  local text, _, enter = ui.inputText('##score_' .. key, data.inputs[key], DECIMAL)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-  local active = itemActive()
+  local text, enter, active = K.input('score_' .. key, data.inputs[key], x, y, INPUT_W, INPUT_H, { flags = DECIMAL })
   data.inputs[key] = text
   if active then
-    -- Mientras se escribe, la tecla del menu no lo abre ni lo cierra (puede ser un numero).
-    core.state.typing = true
     if enter then commit(e, run, text) end
     data.activeInput = key
   elseif data.activeInput == key then
@@ -4020,176 +4097,182 @@ local function scoreInput(e, run)
   end
 end
 
-local function cell(x, y, text, color)
-  ui.setCursor(vec2(x, y + 7))
-  ui.textColored(text, color or C.text)
-end
-
 -- Columnas (x) segun haya o no controles del juez.
-local function columns(judgeMode, width)
-  local c = { pos = 4, name = 34 }
-  if judgeMode then
-    c.nameW = math.max(90, width - 34 - (INPUT_W + GAP) * 2 - 50 - (26 + 34 + 78 + 26 + GAP * 4) - 18)
-    c.q1 = c.name + c.nameW + GAP
-    c.q2 = c.q1 + INPUT_W + GAP
-    c.best = c.q2 + INPUT_W + GAP
-    c.up = c.best + 50
-    c.eye = c.up + 26 + GAP
-    c.call = c.eye + 34 + GAP
-    c.remove = c.call + 78 + GAP
-  else
-    c.nameW = math.max(90, width - 34 - 3 * 64 - 18)
-    c.q1 = c.name + c.nameW + GAP
-    c.q2 = c.q1 + 64
-    c.best = c.q2 + 64
-  end
-  return c
+local function columns(controls, w)
+  if controls then return { rank = 8, name = 36, run1 = w - 404, run2 = w - 326, best = w - 226 } end
+  return { rank = 8, name = 36, run1 = w - 240, run2 = w - 150, best = w - 50 }
 end
 
-function M.drawTable(height, judgeMode)
+local function drawHeader(c, controls, x, y)
+  local cy = y + HEAD_H / 2
+  local shift = controls and INPUT_W / 2 or 0
+  K.text('#', x + c.rank, cy, 13, C.dim, K.SEMIBOLD)
+  K.text(I18N.get('comp.col_driver'), x + c.name, cy, 13, C.dim, K.SEMIBOLD)
+  K.textCenter(I18N.get('comp.col_run', 1), x + c.run1 + shift, cy, 13, C.dim, K.SEMIBOLD)
+  K.textCenter(I18N.get('comp.col_run', 2), x + c.run2 + shift, cy, 13, C.dim, K.SEMIBOLD)
+  K.textCenter(I18N.get('comp.col_best'), x + c.best, cy, 13, C.dim, K.SEMIBOLD)
+end
+
+-- Controles del juez en una fila: menu, desempate y llamar a la salida.
+local function drawControls(e, y, w, called)
+  local by = y + (ROW_H - 30) / 2
+  if K.button('row_menu_' .. e.id, '', w - 34, by, 30, 30, { kind = 'ghost', icon = 'dots', tooltip = I18N.get('comp.more') }) then
+    menuFor = menuFor ~= e.id and e.id or nil
+  end
+  local right = w - 40
+  if called then
+    right = K.pill(I18N.get('comp.on_start'), right, y + ROW_H / 2, 'red') - 6
+  else
+    local pressed, left = K.buttonRight('row_call_' .. e.id, I18N.get('comp.call'), right, by, 30, { disabled = comp.busy() })
+    if pressed then comp.call(e.id) end
+    right = left - 6
+  end
+  if e.canMoveUp and K.button('row_up_' .. e.id, '', right - 30, by, 30, 30,
+      { kind = 'amber', icon = 'arrowUp', disabled = comp.busy(), tooltip = I18N.get('comp.tie_up') }) then
+    comp.tieUp(e.id)
+  end
+end
+
+local function drawMenu(e, y)
+  local label = I18N.get('comp.watch')
+  local width = K.buttonWidth(label, 30, 'eye')
+  if K.button('row_watch_' .. e.id, label, 36, y + 2, width, 30, { icon = 'eye' }) then
+    bracket.watch(e.id)
+    menuFor = nil
+  end
+  label = I18N.get('comp.remove')
+  if K.button('row_remove_' .. e.id, label, 46 + width, y + 2, K.buttonWidth(label, 30), 30, { kind = 'danger', disabled = comp.busy() }) then
+    comp.remove(e.id)
+    menuFor = nil
+  end
+end
+
+local function drawRow(e, c, y, w, controls)
+  local called = data.state.calledEntrant == e.id
+  local menuOpen = controls and menuFor == e.id
+  local h = ROW_H + (menuOpen and MENU_H or 0)
+  local cy = y + ROW_H / 2
+  if called then
+    K.rect(0, y, w, h, C.accentStrong, 6)
+  elseif menuOpen or comp.isMe(e.id) then
+    K.rect(0, y, w, h, C.card, 6)
+  end
+  K.line(0, y, w, y)
+  K.text(tostring(e.rank), c.rank, cy, 15, C.dim)
+
+  local offline = e.sessionId < 0
+  local name = offline and e.name .. ' ' .. I18N.get('comp.offline') or e.name
+  local color = e.tied and C.amberText or (offline and C.dim or C.text)
+  K.text(name, c.name, cy, 15, color, K.SEMIBOLD, c.run1 - c.name - (controls and 10 or 36))
+
+  if controls then
+    scoreInput(e, 1, c.run1, y + (ROW_H - INPUT_H) / 2)
+    scoreInput(e, 2, c.run2, y + (ROW_H - INPUT_H) / 2)
+  else
+    K.textCenter(comp.formatScore(e.q1), c.run1, cy, 15, C.dim)
+    K.textCenter(comp.formatScore(e.q2), c.run2, cy, 15, C.dim)
+  end
+  K.textCenter(comp.formatScore(e.best), c.best, cy, 15, C.text, K.BOLD)
+  if controls then drawControls(e, y, w, called) end
+  if menuOpen then drawMenu(e, y + ROW_H) end
+  return h
+end
+
+-- Tabla en (x, y) con un alto maximo. Devuelve la y inferior.
+function M.drawTable(x, y, w, maxHeight, judgeMode)
   local s = data.state
   local list = s and s.entrants or {}
-  local width = ui.availableSpaceX()
-  local c = columns(judgeMode, width)
-  local qualifying = s and s.phase == 'qualifying'
+  if #list == 0 then return (K.notice('qualy_empty', I18N.get('comp.no_entrants'), nil, x, y, w)) end
+  local controls = judgeMode and s.phase == 'qualifying'
 
-  -- Cabecera
-  local y0 = ui.getCursor().y
-  local x0 = ui.getCursor().x
-  ui.pushFont(ui.Font.Small)
-  cell(x0 + c.pos, y0 - 6, '#', C.dim)
-  cell(x0 + c.name, y0 - 6, I18N.get('comp.col_driver'), C.dim)
-  cell(x0 + c.q1, y0 - 6, I18N.get('comp.col_run', 1), C.dim)
-  cell(x0 + c.q2, y0 - 6, I18N.get('comp.col_run', 2), C.dim)
-  cell(x0 + c.best, y0 - 6, I18N.get('comp.col_best'), C.dim)
-  ui.popFont()
-  ui.setCursor(vec2(x0, y0 + 20))
+  local present = false
+  for _, e in ipairs(list) do present = present or e.id == menuFor end
+  if not present then menuFor = nil end
 
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.childWindow('cp_comp_qualy', vec2(-0.1, height - 20), false, function()
-    if #list == 0 then
-      ui.dummy(vec2(0, 6))
-      ui.indent(8)
-      smallText(I18N.get('comp.no_entrants'))
-      ui.unindent(8)
-      return
-    end
-    for n, e in ipairs(list) do
-      local y = (n - 1) * ROW_H + 4
-      local mine = comp.isMe(e.id)
-      local called = s.calledEntrant == e.id
-      if called or mine then
-        ui.drawRectFilled(vec2(0, y), vec2(width, y + ROW_H - 2), called and C.accent or C.surface, 7)
-      end
-      cell(c.pos, y, tostring(e.rank), C.dim)
-      ui.pushClipRect(vec2(c.name, y), vec2(c.name + c.nameW, y + ROW_H), true)
-      local nameColor = e.tied and C.accentHi or (e.sessionId < 0 and C.dim or C.text)
-      cell(c.name, y, e.name .. (e.sessionId < 0 and ('  ' .. I18N.get('comp.offline')) or ''), nameColor)
-      ui.popClipRect()
-      if judgeMode and qualifying then
-        ui.setCursor(vec2(c.q1, y + 2))
-        scoreInput(e, 1)
-        ui.setCursor(vec2(c.q2, y + 2))
-        scoreInput(e, 2)
-      else
-        cell(c.q1, y, comp.formatScore(e.q1))
-        cell(c.q2, y, comp.formatScore(e.q2))
-      end
-      cell(c.best, y, comp.formatScore(e.best), C.accentHi)
-
-      if judgeMode and qualifying then
-        if e.canMoveUp then
-          ui.setCursor(vec2(c.up, y + 2))
-          if styledButton('^##up_' .. e.id, vec2(26, ROW_H - 6), true, comp.busy()) then comp.tieUp(e.id) end
-          if ui.itemHovered() then ui.setTooltip(I18N.get('comp.tie_up')) end
-        end
-        ui.setCursor(vec2(c.eye, y + 2))
-        if bracket.eyeButton('q_' .. e.id, vec2(34, ROW_H - 6), e.sessionId < 0) then bracket.watch(e.id) end
-        ui.setCursor(vec2(c.call, y + 2))
-        if styledButton(I18N.get('comp.call') .. '##call_' .. e.id, vec2(78, ROW_H - 6), called, comp.busy()) then
-          comp.call(e.id)
-        end
-        ui.setCursor(vec2(c.remove, y + 2))
-        if styledButton('x##rm_' .. e.id, vec2(26, ROW_H - 6), false, comp.busy()) then comp.remove(e.id) end
-        if ui.itemHovered() then ui.setTooltip(I18N.get('comp.remove')) end
-      end
-    end
-    ui.setCursor(vec2(0, #list * ROW_H + 8))
-    ui.dummy(vec2(1, 1))
+  local contentH = #list * ROW_H + (controls and menuFor and MENU_H or 0)
+  local listH = math.min(contentH, maxHeight - HEAD_H)
+  drawHeader(columns(controls, contentH > listH + 0.5 and w - 12 or w), controls, x, y)
+  K.list('cp_comp_qualy', x, y + HEAD_H, w, listH, contentH, function(width)
+    local c, rowY = columns(controls, width), 0
+    for _, e in ipairs(list) do rowY = rowY + drawRow(e, c, rowY, width, controls) end
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
+  return y + HEAD_H + listH
 end
 
--- ------------------------------------------------------------------ cerrar clasificacion
+-- ------------------------------------------------------------------ generar el cuadro
 local function nextPow2(n)
   local p = 1
   while p < n do p = p * 2 end
   return p
 end
 
-local function sizesFor(count, byes)
-  if byes then
-    local size = nextPow2(count)
-    return size <= 32 and { size } or {}
-  end
+-- Cuadros posibles: { valor, etiqueta, tamano, byes }.
+local function bracketOptions(count)
   local out = {}
   for _, size in ipairs({ 2, 4, 8, 16, 32 }) do
-    if size <= count then out[#out + 1] = size end
+    if size <= count then out[#out + 1] = { 'top' .. size, I18N.get('comp.round_top', size), nil, size = size, byes = false } end
   end
+  local full = nextPow2(count)
+  if count >= 2 and full <= 32 then out[#out + 1] = { 'byes', I18N.get('comp.mode_byes'), nil, size = full, byes = true } end
   return out
 end
 
-function M.drawClose()
-  local s = data.state
-  local list = s.entrants or {}
+local function barText(count, missing, tied, chosen)
+  if missing > 0 then
+    return I18N.get(missing == 1 and 'comp.missing_one' or 'comp.missing', missing), I18N.get('comp.missing_note')
+  elseif tied then
+    return I18N.get('comp.tied'), I18N.get('comp.tied_note')
+  elseif chosen and chosen.byes then
+    local byes = chosen.size - count
+    return I18N.get('comp.ready'), byes > 0 and I18N.get('comp.byes_hint', byes) or I18N.get('comp.byes_none')
+  elseif chosen and chosen.size < count then
+    return I18N.get('comp.ready'), I18N.get('comp.top_hint', count - chosen.size)
+  end
+  return I18N.get('comp.ready'), I18N.get('comp.ready_note')
+end
+
+-- Barra de abajo del panel del juez. Devuelve su alto.
+function M.drawBar(x, y, w)
+  local list = data.state.entrants or {}
   local missing, tied = 0, false
   for _, e in ipairs(list) do
-    if e.q1 < 0 or e.q2 < 0 then missing = missing + 1 end
+    if e.q1 < 0 then missing = missing + 1 end
+    if e.q2 < 0 then missing = missing + 1 end
     if e.tied then tied = true end
   end
 
-  sectionTitle(I18N.get('comp.close_title'), C.accentHi)
-  local w = (ui.availableSpaceX() - GAP) / 2
-  if styledButton(I18N.get('comp.mode_top') .. '##mode_top', vec2(w, 28), not data.bracketByes) then
-    data.bracketByes, data.bracketSize = false, nil
+  -- Por defecto, el mayor Top posible.
+  local options = bracketOptions(#list)
+  local chosen, default
+  for _, o in ipairs(options) do
+    if not o.byes then default = o end
+    if o.byes == data.bracketByes and (o.byes or o.size == data.bracketSize) then chosen = o end
   end
-  ui.sameLine(0, GAP)
-  if styledButton(I18N.get('comp.mode_byes') .. '##mode_byes', vec2(w, 28), data.bracketByes) then
-    data.bracketByes, data.bracketSize = true, nil
-  end
+  chosen = chosen or default
+  if chosen then data.bracketByes, data.bracketSize = chosen.byes, chosen.size end
 
-  local sizes = sizesFor(#list, data.bracketByes)
-  local valid = false
-  for _, size in ipairs(sizes) do
-    if size == data.bracketSize then valid = true end
-  end
-  if not valid then data.bracketSize = sizes[#sizes] end -- por defecto el mayor posible
+  local label = I18N.get('comp.close_qualifying')
+  local buttonW = K.buttonWidth(label, 36)
+  local segmentW = #options > 0 and K.segmentWidth(options, 32) or 0
+  local title, note = barText(#list, missing, tied, chosen)
+  -- Si el texto no cabe al lado de los botones, va encima.
+  local textW = w - buttonW - segmentW - 32
+  local stacked = textW < math.max(K.measure(title, 15, K.SEMIBOLD), K.measure(note, 13))
+  local height = stacked and 108 or 64
+  local cy = y + height - 32
+  K.pair(title, note, x, stacked and y + 28 or cy, stacked and w or textW)
 
-  if #sizes > 0 then
-    local bw = math.min(80, (ui.availableSpaceX() - GAP * (#sizes - 1)) / #sizes)
-    for n, size in ipairs(sizes) do
-      if n > 1 then ui.sameLine(0, GAP) end
-      if styledButton(I18N.get('comp.top_n', size) .. '##size_' .. size, vec2(bw, 26), data.bracketSize == size) then
-        data.bracketSize = size
-      end
+  if #options > 0 then
+    local picked = K.segment('bracket_size', options, chosen and chosen[1], stacked and x or x + w - buttonW - 12 - segmentW, cy - 16, nil, 32)
+    for _, o in ipairs(options) do
+      if o[1] == picked then data.bracketByes, data.bracketSize = o.byes, o.size end
     end
   end
-  if data.bracketByes and data.bracketSize then
-    local byes = data.bracketSize - #list
-    smallText(I18N.get('comp.byes_hint', byes))
-  elseif data.bracketSize and data.bracketSize < #list then
-    smallText(I18N.get('comp.top_hint', #list - data.bracketSize))
-  end
-  if missing > 0 then smallText(I18N.get('comp.missing_scores', missing), C.accentHi) end
-  if tied then smallText(I18N.get('comp.tied_hint'), C.accentHi) end
-
-  ui.dummy(vec2(0, 2))
-  local label = data.bracketSize and I18N.get('comp.close_qualifying', data.bracketSize) or I18N.get('comp.close_qualifying_none')
-  if styledButton(label .. '##close_q', vec2(-0.1, 34), true, missing > 0 or not data.bracketSize or comp.busy()) then
+  if K.button('close_qualifying', label, x + w - buttonW, cy - 18, buttonW, 36,
+      { kind = 'primary', disabled = missing > 0 or not chosen or comp.busy() }) then
     comp.closeQualifying(data.bracketSize, data.bracketByes)
   end
+  return height
 end
 
 return M
@@ -4201,47 +4284,31 @@ __modules['ui/ghost_confirm'] = function()
 -- Se ve aunque el menu este cerrado (la grabacion se puede parar con la tecla).
 local ghost = import('features/ghost')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
+local WIDTH, HEIGHT = 420, 122
 
 function M.draw()
   local pending = ghost.data.pending
   if not pending then return end
-
-  local screenWidth, screenHeight = screenSize()
-  local width, height = 360, 150
-  local position = vec2(math.max(0, (screenWidth - width) / 2), math.max(0, (screenHeight - height) / 2))
-
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow('clippingpoint/ghost_confirm', position, vec2(width, height), false, true, function()
-    sectionTitle(I18N.get('ghost.confirm_title'), C.accentHi)
-    smallText(I18N.get('ghost.confirm_text', ghost.formatTime(pending.seconds)), C.text)
-    ui.dummy(vec2(0, 6))
-
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('ghost.confirm_save') .. '##ghost_confirm_save', vec2(w, 36), true) then
+  local x, y = K.placeCenter(WIDTH, HEIGHT)
+  K.window('clippingpoint/ghost_confirm', x, y, WIDTH, HEIGHT, nil, function()
+    K.edge(HEIGHT, C.accent)
+    K.text(I18N.get('ghost.confirm_title'), 22, 28, 19, C.text, K.SEMIBOLD, WIDTH - 120)
+    K.textRight(ghost.formatTime(pending.seconds), WIDTH - 18, 28, 26, C.text, K.BOLD)
+    K.text(I18N.get('ghost.confirm_text'), 22, 54, 13, C.dim, nil, WIDTH - 40)
+    local half = (WIDTH - 50) / 2
+    if K.button('ghost_confirm_save', I18N.get('ghost.confirm_save'), 22, 72, half, 36, { kind = 'primary' }) then
       ghost.savePending()
     end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('ghost.confirm_discard') .. '##ghost_confirm_discard', vec2(w, 36), false) then
+    if K.button('ghost_confirm_discard', I18N.get('ghost.confirm_discard'), 32 + half, 72, half, 36) then
       ghost.discardPending()
     end
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M
@@ -4249,15 +4316,48 @@ end
 
 -- ===== modulo: ui/ghost_hud (src/ui/ghost_hud.lua) =====
 __modules['ui/ghost_hud'] = function()
--- Indicador "REC mm:ss" mientras se graba una pasada (se ve aunque el menu este cerrado).
+-- Indicador de grabacion mientras se graba una vuelta (se ve aunque el menu este cerrado).
 local ghost = import('features/ghost')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
 local C = T.C
 
 local M = {}
 
-local function screenSize()
+local HEIGHT = 44
+
+function M.draw()
+  if not ghost.data.recording then return end
+  local label, time = I18N.get('ghost.hud_rec'), ghost.formatTime(ghost.recSeconds())
+  local labelW = K.measure(label, 15)
+  local width = math.ceil(labelW) + 120
+  local x, y = K.placeCenter(width, HEIGHT)
+  K.window('clippingpoint/ghost_rec', x, y, width, HEIGHT, { passive = true }, function()
+    -- El punto late una vez por segundo.
+    if os.clock() % 1 < 0.65 then K.icon('dot', 24, HEIGHT / 2, 18, T.hex('ff4a4f')) end
+    K.text(label, 42, HEIGHT / 2, 15, C.dim)
+    K.textRight(time, width - 18, HEIGHT / 2, 17, C.text, K.BOLD)
+  end)
+end
+
+return M
+end
+
+-- ===== modulo: ui/kit (src/ui/kit.lua) =====
+__modules['ui/kit'] = function()
+-- Controles del menu, dibujados en posiciones absolutas dentro de la ventana actual: textos,
+-- botones, filas, listas, etiquetas, deslizadores... Sin logica de negocio.
+-- Convenciones: x, y = esquina superior izquierda; cy = centro vertical; xr = borde derecho.
+-- Los controles se identifican con 'id', que tiene que ser unico dentro de su ventana.
+local core = import('core')
+local T = import('ui/theme')
+local C = T.C
+
+local M = {}
+
+-- ------------------------------------------------------------------ pantalla y fundidos
+function M.screenSize()
   local ok, info = pcall(ac.getUI)
   if ok and info and info.windowSize and info.windowSize.x > 0 then
     return info.windowSize.x, info.windowSize.y
@@ -4265,27 +4365,623 @@ local function screenSize()
   return 1920, 1080
 end
 
-function M.draw()
-  if not ghost.data.recording then return end
+-- Opacidad global de lo que se dibuja con este modulo (fundidos de entrada y salida).
+local fade = 1
+function M.setFade(value) fade = value end
 
-  local screenWidth = screenSize()
-  local width, height = 180, 44
-  -- centrado arriba, donde no estorba al cuentakilometros
-  local position = vec2(math.max(0, (screenWidth - width) / 2), 16)
+local function shade(color)
+  if fade >= 1 then return color end
+  return rgbm(color.r, color.g, color.b, color.mult * fade)
+end
+M.shade = shade
 
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, rgbm(1, 0.25, 0.25, 0.9))
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(12, 8))
-  ui.toolWindow('clippingpoint/ghost_rec', position, vec2(width, height), false, true, function()
-    ui.pushStyleColor(ui.StyleColor.Text, rgbm(1, 0.35, 0.35, 1))
-    ui.pushFont(ui.Font.Title)
-    ui.text(I18N.get('ghost.hud_rec', ghost.formatTime(ghost.recSeconds())))
-    ui.popFont()
-    ui.popStyleColor(1)
+-- ------------------------------------------------------------------ texto
+-- DirectWrite con Segoe UI; si este CSP no lo ofrece se usa la fuente normal del juego.
+local HAS_DWRITE = ui.pushDWriteFont and ui.popDWriteFont and ui.dwriteDrawText
+    and ui.measureDWriteText and true or false
+
+M.SEMIBOLD, M.BOLD = 'SemiBold', 'Bold'
+local FONT = 'Segoe UI'
+
+local function withFont(weight, fn, ...)
+  ui.pushDWriteFont(weight and (FONT .. ';Weight=' .. weight) or FONT)
+  local ok, result = pcall(fn, ...)
+  ui.popDWriteFont()
+  return ok and result or nil
+end
+
+-- Medidas y textos recortados en cache. Se vacia al crecer: hay textos que cambian cada segundo.
+local sizes, cuts, wraps, cached = {}, {}, {}, 0
+local function remember(cache, key, value)
+  cached = cached + 1
+  if cached > 4000 then
+    sizes, cuts, wraps, cached = {}, {}, {}, 0
+    return value
+  end
+  cache[key] = value
+  return value
+end
+
+-- Ancho y alto de un texto.
+function M.measure(text, size, weight)
+  size = size or 15
+  local key = size .. (weight or '') .. '\1' .. text
+  local found = sizes[key]
+  if not found then
+    local measured
+    if HAS_DWRITE then
+      measured = withFont(weight, ui.measureDWriteText, text, size)
+    else
+      local ok, value = pcall(ui.measureText, text)
+      measured = ok and value or nil
+    end
+    if measured and measured.x then
+      found = { measured.x, measured.y }
+    else
+      found = { #text * size * 0.55, size * 1.33 }
+    end
+    remember(sizes, key, found)
+  end
+  return found[1], found[2]
+end
+
+-- Recorta el texto con puntos suspensivos si no cabe, sin partir caracteres UTF-8.
+function M.fit(text, maxWidth, size, weight)
+  if not maxWidth or M.measure(text, size, weight) <= maxWidth then return text end
+  local key = math.floor(maxWidth) .. '\1' .. (size or 15) .. (weight or '') .. '\1' .. text
+  local found = cuts[key]
+  if found then return found end
+  local ends = {}
+  for position in text:gmatch('()[%z\1-\127\194-\244][\128-\191]*') do ends[#ends + 1] = position - 1 end
+  local low, high = 0, #ends
+  while low < high do
+    local middle = math.ceil((low + high) / 2)
+    if M.measure(text:sub(1, ends[middle]) .. '…', size, weight) <= maxWidth then low = middle else high = middle - 1 end
+  end
+  local head = low > 0 and text:sub(1, ends[low]):gsub('%s+$', '') or ''
+  return remember(cuts, key, head .. '…')
+end
+
+local function drawRaw(text, x, y, size, color, weight)
+  local at = vec2(math.floor(x + 0.5), math.floor(y + 0.5))
+  if HAS_DWRITE then
+    withFont(weight, ui.dwriteDrawText, text, size, at, shade(color))
+  else
+    ui.drawText(text, at, shade(color))
+  end
+end
+
+-- Texto en una linea, centrado en vertical en cy. Devuelve su ancho.
+function M.text(text, x, cy, size, color, weight, maxWidth)
+  size = size or 15
+  text = M.fit(tostring(text), maxWidth, size, weight)
+  local w, h = M.measure(text, size, weight)
+  drawRaw(text, x, cy - h / 2, size, color or C.text, weight)
+  return w
+end
+
+function M.textRight(text, xr, cy, size, color, weight, maxWidth)
+  text = M.fit(tostring(text), maxWidth, size, weight)
+  return M.text(text, xr - M.measure(text, size, weight), cy, size, color, weight)
+end
+
+function M.textCenter(text, cx, cy, size, color, weight, maxWidth)
+  text = M.fit(tostring(text), maxWidth, size, weight)
+  return M.text(text, cx - M.measure(text, size, weight) / 2, cy, size, color, weight)
+end
+
+local function wrapLines(text, width, size, weight)
+  local key = math.floor(width) .. '\2' .. size .. (weight or '') .. '\2' .. text
+  local lines = wraps[key]
+  if lines then return lines end
+  lines = {}
+  local current = ''
+  for word in text:gmatch('%S+') do
+    local candidate = current == '' and word or current .. ' ' .. word
+    if current ~= '' and M.measure(candidate, size, weight) > width then
+      lines[#lines + 1] = current
+      current = word
+    else
+      current = candidate
+    end
+  end
+  lines[#lines + 1] = current
+  return remember(wraps, key, lines)
+end
+
+local function lineHeight(size) return math.floor(size * 1.36 + 0.5) end
+
+function M.wrapHeight(text, width, size, weight)
+  return #wrapLines(text, width, size or 15, weight) * lineHeight(size or 15)
+end
+
+-- Texto en varias lineas a partir de y. Devuelve el alto ocupado.
+function M.wrap(text, x, y, width, size, color, weight, centered)
+  size = size or 15
+  local step = lineHeight(size)
+  local lines = wrapLines(text, width, size, weight)
+  for n, line in ipairs(lines) do
+    local cy = y + (n - 0.5) * step
+    if centered then
+      M.textCenter(line, x + width / 2, cy, size, color, weight, width)
+    else
+      M.text(line, x, cy, size, color, weight, width)
+    end
+  end
+  return #lines * step
+end
+
+-- ------------------------------------------------------------------ formas e iconos
+function M.rect(x, y, w, h, color, radius)
+  ui.drawRectFilled(vec2(x, y), vec2(x + w, y + h), shade(color), radius or 0)
+end
+
+function M.outline(x, y, w, h, color, radius, thickness)
+  thickness = thickness or 1
+  local inset = thickness / 2
+  ui.drawRect(vec2(x + inset, y + inset), vec2(x + w - inset, y + h - inset), shade(color), radius or 0, nil, thickness)
+end
+
+function M.line(x1, y1, x2, y2, color, thickness)
+  ui.drawLine(vec2(x1, y1), vec2(x2, y2), shade(color or C.line), thickness or 1)
+end
+
+function M.card(x, y, w, h, color) M.rect(x, y, w, h, color or C.card, 10) end
+
+-- Banda de color a la izquierda de una ventana con esquinas redondeadas.
+function M.edge(height, color)
+  ui.pushClipRect(vec2(0, 0), vec2(5, height), true)
+  M.rect(0, 0, 40, height, color, 14)
+  ui.popClipRect()
+end
+
+-- Iconos dibujados con lineas: no dependen de los que traiga CSP.
+local function stroke(points, cx, cy, size, color)
+  for n = 1, #points - 2, 2 do
+    M.line(cx + points[n] * size, cy + points[n + 1] * size, cx + points[n + 2] * size, cy + points[n + 3] * size,
+        color, math.max(1.5, size / 8))
+  end
+end
+
+local SHAPES = {
+  check = function(...) stroke({ -0.38, 0.02, -0.12, 0.3, 0.4, -0.3 }, ...) end,
+  close = function(...)
+    stroke({ -0.3, -0.3, 0.3, 0.3 }, ...)
+    stroke({ -0.3, 0.3, 0.3, -0.3 }, ...)
+  end,
+  minus = function(...) stroke({ -0.35, 0, 0.35, 0 }, ...) end,
+  plus = function(...)
+    stroke({ -0.35, 0, 0.35, 0 }, ...)
+    stroke({ 0, -0.35, 0, 0.35 }, ...)
+  end,
+  right = function(...) stroke({ -0.15, -0.32, 0.17, 0, -0.15, 0.32 }, ...) end,
+  down = function(...) stroke({ -0.32, -0.15, 0, 0.17, 0.32, -0.15 }, ...) end,
+  up = function(...) stroke({ -0.32, 0.15, 0, -0.17, 0.32, 0.15 }, ...) end,
+  arrowUp = function(...)
+    stroke({ -0.3, -0.08, 0, -0.38, 0.3, -0.08 }, ...)
+    stroke({ 0, -0.38, 0, 0.4 }, ...)
+  end,
+  dot = function(cx, cy, size, color) ui.drawCircleFilled(vec2(cx, cy), size * 0.4, shade(color), 24) end,
+  dots = function(cx, cy, size, color)
+    for n = -1, 1 do ui.drawCircleFilled(vec2(cx, cy + n * size * 0.34), size * 0.1, shade(color), 12) end
+  end,
+}
+
+-- Iconos de CSP: nombres a probar en orden.
+local ICONS = {
+  car = { 'Car', 'SteeringWheel', 'Steering' },
+  palette = { 'Palette', 'Paintbrush' },
+  location = { 'Location', 'Crosshair', 'Pin' },
+  ghost = { 'Ghost', 'Person', 'User' },
+  eye = { 'Eye' },
+  track = { 'Road', 'Map' },
+  layouts = { 'Layers', 'List', 'ListAlt' },
+  trophy = { 'Trophy' },
+  shield = { 'Shield', 'Key' },
+  settings = { 'Settings' },
+  people = { 'Group', 'Person', 'User' },
+  refresh = { 'Restart', 'Reset' },
+  search = { 'Search' },
+  file = { 'File', 'Document' },
+  download = { 'Download' },
+  trash = { 'Trash', 'Delete' },
+  warning = { 'Warning' },
+}
+
+-- Devuelve false si este CSP no tiene el icono.
+function M.icon(name, cx, cy, size, color)
+  color = color or C.text
+  if SHAPES[name] then
+    SHAPES[name](cx, cy, size, color)
+    return true
+  end
+  return T.icon(ICONS[name] or { name }, vec2(math.floor(cx + 0.5), math.floor(cy + 0.5)), size, shade(color))
+end
+
+-- ------------------------------------------------------------------ zonas pulsables
+-- Devuelve si se ha pulsado, si el raton esta encima y si se mantiene pulsada.
+local function hit(id, x, y, w, h)
+  ui.setCursor(vec2(x, y))
+  local pressed = ui.invisibleButton('##' .. id, vec2(w, h))
+  local hovered = ui.itemHovered()
+  local ok, active = pcall(ui.itemActive)
+  if hovered and ui.setMouseCursor and ui.MouseCursor then ui.setMouseCursor(ui.MouseCursor.Hand) end
+  return pressed, hovered, ok and active == true
+end
+M.hit = hit
+
+-- ------------------------------------------------------------------ botones
+local KINDS = {
+  default = { bg = 'button', hover = 'buttonHi', text = 'text' },
+  primary = { bg = 'accent', hover = 'accentHover', text = 'white' },
+  ok      = { bg = 'greenBtn', hover = 'greenBtnHi', text = 'white' },
+  amber   = { bg = 'amberBg', hover = 'amberBgHi', text = 'amberText' },
+  danger  = { hover = 'dangerSoft', text = 'dangerText', line = 'dangerLine' },
+  ghost   = { hover = 'cardHover', text = 'text' }, -- sin fondo
+}
+local NO_OPTIONS = {}
+
+local function buttonText(h)
+  if h <= 26 then return 13 end
+  if h <= 32 then return 14 end
+  return h >= 44 and 17 or 15
+end
+
+-- Ancho natural de un boton segun su texto e icono.
+function M.buttonWidth(label, h, icon)
+  local w = M.measure(label, buttonText(h), M.SEMIBOLD) + (h <= 32 and 24 or 32)
+  return math.ceil(icon and w + 24 or w)
+end
+
+-- options: kind (ver KINDS), icon, disabled, tooltip, selected (contorno de elegido).
+-- Con label = '' queda solo el icono. Devuelve true al pulsarlo.
+function M.button(id, label, x, y, w, h, options)
+  options = options or NO_OPTIONS
+  local kind = KINDS[options.kind or 'default']
+  local pressed, hovered = false, false
+  local previous = fade
+  if options.disabled then
+    fade = fade * 0.45
+  else
+    pressed, hovered = hit(id, x, y, w, h)
+  end
+  local bg = hovered and kind.hover or kind.bg
+  if bg then M.rect(x, y, w, h, C[bg], 8) end
+  if kind.line then M.outline(x, y, w, h, C[kind.line], 8, 1) end
+  if options.selected then M.outline(x, y, w, h, C.white, 8, 2) end
+
+  local cx, cy = x + w / 2, y + h / 2
+  local color = C[kind.text]
+  local iconSize = h >= 34 and 16 or 14
+  if label == '' then
+    M.icon(options.icon, cx, cy, iconSize, color)
+  else
+    local size = buttonText(h)
+    local room = w - 12 - (options.icon and iconSize + 8 or 0)
+    local text = M.fit(label, room, size, M.SEMIBOLD)
+    local textWidth = M.measure(text, size, M.SEMIBOLD)
+    local left = cx - textWidth / 2
+    if options.icon then
+      local total = textWidth + iconSize + 8
+      if M.icon(options.icon, cx - total / 2 + iconSize / 2, cy, iconSize, color) then
+        left = cx - total / 2 + iconSize + 8
+      end
+    end
+    M.text(text, left, cy, size, color, M.SEMIBOLD)
+  end
+  fade = previous
+  if hovered and options.tooltip then ui.setTooltip(options.tooltip) end
+  return pressed
+end
+
+-- Boton de ancho natural pegado por la derecha a xr. Devuelve si se ha pulsado y su x izquierda.
+function M.buttonRight(id, label, xr, y, h, options)
+  local w = label == '' and h or M.buttonWidth(label, h, options and options.icon)
+  return M.button(id, label, xr - w, y, w, h, options), xr - w
+end
+
+-- ------------------------------------------------------------------ filas
+-- Una fila puede llevar botones propios, y en CSP recibe el raton lo que se envia primero. Por eso
+-- se pinta con el estado del fotograma anterior (rowBackground), despues van sus botones y al final
+-- su zona pulsable (rowHit).
+local hoveredRows = {}
+
+function M.rowBackground(id, x, y, w, h, selected)
+  local color = selected and C.accentSoft or (hoveredRows[id] and C.cardHover or C.card)
+  M.rect(x, y, w, h, color, 8)
+  if selected then M.outline(x, y, w, h, C.accent, 8, 2) end
+end
+
+function M.rowHit(id, x, y, w, h)
+  local pressed, hovered = hit(id, x, y, w, h)
+  hoveredRows[id] = hovered or nil
+  return pressed
+end
+
+-- Fila sin botones dentro.
+function M.row(id, x, y, w, h, selected)
+  M.rowBackground(id, x, y, w, h, selected)
+  return M.rowHit(id, x, y, w, h)
+end
+
+-- ------------------------------------------------------------------ etiquetas y teclas
+local PILLS = {
+  default = { rgbm(1, 1, 1, 0.1), C.text },
+  green = { C.greenBg, C.greenText },
+  red = { C.redBg, C.redText },
+  amber = { C.amberBg, C.amberText },
+}
+
+function M.pillWidth(text) return math.ceil(M.measure(text, 13)) + 18 end
+
+-- Etiqueta redondeada pegada por la derecha a xr. Devuelve su x izquierda.
+function M.pill(text, xr, cy, kind)
+  local w = M.pillWidth(text)
+  local style = PILLS[kind or 'default']
+  M.rect(xr - w, cy - 11, w, 22, style[1], 11)
+  M.text(text, xr - w + 9, cy, 13, style[2])
+  return xr - w
+end
+
+function M.keyWidth(text, h) return math.max(h, math.ceil(M.measure(text, h >= 24 and 14 or 12, M.SEMIBOLD)) + (h >= 24 and 16 or 10)) end
+
+-- Tecla del teclado. Devuelve su ancho.
+function M.key(text, x, cy, h)
+  h = h or 26
+  local w = M.keyWidth(text, h)
+  M.rect(x, cy - h / 2, w, h, C.cap, h >= 24 and 6 or 4)
+  M.textCenter(text, x + w / 2, cy, h >= 24 and 14 or 12, C.capText, M.SEMIBOLD)
+  return w
+end
+
+-- ------------------------------------------------------------------ selectores
+-- options: { { value, label, icon? }, ... }. Con w = nil cada opcion ocupa lo que su texto.
+function M.segmentWidth(options, h)
+  local size, w = h >= 34 and 15 or 14, 4
+  for _, o in ipairs(options) do w = w + math.ceil(M.measure(o[2], size, M.SEMIBOLD)) + (h >= 34 and 28 or 22) end
+  return w
+end
+
+-- Devuelve el valor pulsado, o nil si no se ha pulsado ninguno.
+function M.segment(id, options, current, x, y, w, h)
+  local natural = M.segmentWidth(options, h)
+  local size, pad = h >= 34 and 15 or 14, h >= 34 and 28 or 22
+  M.rect(x, y, w or natural, h, rgbm(1, 1, 1, 0.06), 9)
+  local result
+  local left = x + 2
+  for n, o in ipairs(options) do
+    local width = w and (w - 4) / #options or math.ceil(M.measure(o[2], size, M.SEMIBOLD)) + pad
+    local selected = o[1] == current
+    local pressed, hovered = hit(id .. '_' .. n, left, y, width, h)
+    if selected then
+      M.rect(left, y + 2, width, h - 4, C.segment, 7)
+    elseif hovered then
+      M.rect(left, y + 2, width, h - 4, C.cardHover, 7)
+    end
+    local weight = selected and M.SEMIBOLD or nil
+    local color = selected and C.white or C.text
+    local textWidth = M.measure(o[2], size, weight)
+    local start = left + (width - textWidth) / 2
+    if o[3] and M.icon(o[3], start - 12, y + h / 2, 16, color) then start = start + 4 end
+    M.text(o[2], start, y + h / 2, size, color, weight)
+    if pressed then result = o[1] end
+    left = left + width
+  end
+  return result
+end
+
+-- Interruptor pegado por la derecha a xr. Devuelve true al pulsarlo.
+function M.toggle(id, value, xr, cy)
+  local x, y = xr - 40, cy - 11
+  local pressed = hit(id, x - 4, y - 4, 48, 30)
+  M.rect(x, y, 40, 22, value and C.accent or T.hex('4a4e5c'), 11)
+  ui.drawCircleFilled(vec2(value and x + 29 or x + 11, cy), 8, shade(C.white), 24)
+  return pressed
+end
+
+-- Deslizador. Devuelve el valor (nuevo si se esta moviendo) y si ha cambiado.
+function M.slider(id, value, min, max, x, cy, w)
+  local _, hovered, active = hit(id, x - 9, cy - 12, w + 18, 24)
+  if active then
+    local position = (ui.mousePos().x - ui.windowPos().x - x) / w
+    value = min + (max - min) * math.max(0, math.min(1, position))
+  end
+  local fraction = math.max(0, math.min(1, (value - min) / (max - min)))
+  M.rect(x, cy - 3, w, 6, C.segment, 3)
+  if fraction > 0 then M.rect(x, cy - 3, w * fraction, 6, C.accent, 3) end
+  ui.drawCircleFilled(vec2(x + w * fraction, cy), (active or hovered) and 10 or 9, shade(C.white), 32)
+  return value, active
+end
+
+function M.progress(x, y, w, fraction, color)
+  fraction = math.max(0, math.min(1, fraction))
+  M.rect(x, y, w, 8, C.track, 4)
+  if fraction > 0 then M.rect(x, y, math.max(8, w * fraction), 8, color or C.green, 4) end
+end
+
+-- ------------------------------------------------------------------ campos
+local CLEAR = rgbm(0, 0, 0, 0)
+
+-- Campo de texto de una linea. options: hint, icon, flags. Devuelve texto, Enter y si se esta editando.
+function M.input(id, text, x, y, w, h, options)
+  options = options or NO_OPTIONS
+  local left = options.icon and 36 or 10
+  M.rect(x, y, w, h, C.field, 8)
+  local flags = options.flags or 0
+  local label = '##' .. id
+  if options.hint then
+    label = options.hint .. label
+    flags = bit.bor(flags, (ui.InputTextFlags and ui.InputTextFlags.Placeholder) or 0)
+  end
+  local ok, measured = pcall(ui.measureText, 'A')
+  local fontHeight = ok and measured and measured.y or 14
+  ui.setCursor(vec2(x + left - 6, y))
+  ui.setNextItemWidth(w - left + 2)
+  ui.pushStyleColor(ui.StyleColor.FrameBg, CLEAR)
+  ui.pushStyleColor(ui.StyleColor.FrameBgHovered, CLEAR)
+  ui.pushStyleColor(ui.StyleColor.FrameBgActive, CLEAR)
+  ui.pushStyleColor(ui.StyleColor.Text, C.text)
+  ui.pushStyleVar(ui.StyleVar.FramePadding, vec2(6, math.max(0, (h - fontHeight) / 2)))
+  local value, _, enter = ui.inputText(label, text, flags)
+  ui.popStyleVar(1)
+  ui.popStyleColor(4)
+  local known, active = pcall(ui.itemActive)
+  active = known and active == true
+  if active then core.state.typing = true end -- que las teclas del menu no actuen mientras se escribe
+  M.outline(x, y, w, h, active and C.accentHi or C.fieldLine, 8, active and 2 or 1)
+  if options.icon then M.icon(options.icon, x + 20, y + h / 2, 16, C.dim) end
+  return value, enter == true, active
+end
+
+-- Asignacion de tecla o boton de CSP (ac.ControlButton), con el estilo de los botones pequenos.
+function M.control(button, x, y, w, h)
+  ui.setCursor(vec2(x, y))
+  ui.pushStyleVar(ui.StyleVar.FrameRounding, 8)
+  ui.pushStyleColor(ui.StyleColor.Button, C.button)
+  ui.pushStyleColor(ui.StyleColor.ButtonHovered, C.buttonHi)
+  ui.pushStyleColor(ui.StyleColor.FrameBg, C.button)
+  button:control(vec2(w, h))
+  ui.popStyleColor(3)
+  ui.popStyleVar(1)
+end
+
+-- ------------------------------------------------------------------ zonas con scroll
+local LIST_FLAGS = (ui.WindowFlags and ui.WindowFlags.ThinScrollbar) or 0
+local FIXED_FLAGS = bit.bor(ui.WindowFlags.NoScrollbar, ui.WindowFlags.NoScrollWithMouse)
+M.FIXED_FLAGS = FIXED_FLAGS
+
+-- Ventana hija sin fondo ni margenes. fn dibuja desde (0, 0).
+function M.child(id, x, y, w, h, flags, fn)
+  ui.setCursor(vec2(x, y))
+  ui.pushStyleColor(ui.StyleColor.ChildBg, CLEAR)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
+  ui.childWindow(id, vec2(w, h), false, flags, fn)
+  ui.popStyleVar(1)
+  ui.popStyleColor(1)
+end
+
+-- Lista con scroll si el contenido no cabe. fn(ancho) dibuja desde (0, 0) con el ancho que queda
+-- libre junto a la barra de scroll.
+function M.list(id, x, y, w, h, contentHeight, fn)
+  local scrolls = contentHeight > h + 0.5
+  M.child(id, x, y, w, math.max(1, h), scrolls and LIST_FLAGS or FIXED_FLAGS, function()
+    fn(scrolls and w - 12 or w)
+    if scrolls then
+      ui.setCursor(vec2(0, contentHeight - 1))
+      ui.dummy(vec2(1, 1))
+    end
   end)
+end
+
+-- ------------------------------------------------------------------ bloques
+-- Titulo de una pantalla con su explicacion. Devuelve la y inferior.
+function M.heading(title, subtitle, x, y, w)
+  M.text(title, x, y + 13, 19, C.text, M.SEMIBOLD, w)
+  if not subtitle or subtitle == '' then return y + 26 end
+  M.text(subtitle, x, y + 35, 13, C.dim, nil, w)
+  return y + 44
+end
+
+-- Titulo pequeno con una linea debajo, centrados juntos en cy.
+function M.pair(title, subtitle, x, cy, w)
+  if not subtitle or subtitle == '' then
+    M.text(title, x, cy, 15, C.text, M.SEMIBOLD, w)
+    return
+  end
+  M.text(title, x, cy - 9, 15, C.text, M.SEMIBOLD, w)
+  M.text(subtitle, x, cy + 10, 13, C.dim, nil, w)
+end
+
+-- Aviso con un boton opcional (sin conexion, listas vacias...). Devuelve y inferior y si se ha pulsado.
+function M.notice(id, text, action, x, y, w)
+  local height = M.wrapHeight(text, w - 28, 15)
+  local total = height + 28 + (action and 46 or 0)
+  M.card(x, y, w, total)
+  M.wrap(text, x + 14, y + 14, w - 28, 15, C.dim)
+  local pressed = false
+  if action then
+    pressed = M.button(id, action, x + 14, y + 14 + height + 10, M.buttonWidth(action, 36), 36, { kind = 'primary' })
+  end
+  return y + total, pressed
+end
+
+-- Fila de ajustes dentro de una tarjeta: texto a la izquierda y linea separadora debajo.
+function M.setting(label, x, y, w, h, last)
+  M.text(label, x, y + h / 2, 15, C.text)
+  if not last then M.line(x, y + h, x + w, y + h, C.line) end
+  return y + h / 2
+end
+
+-- Pasos de un proceso: hechos en verde y el actual con el acento. Ocupa 27 px de alto.
+function M.steps(names, current, x, y, w)
+  local gap = 6
+  local width = (w - gap * (#names - 1)) / #names
+  for n, name in ipairs(names) do
+    local left = x + (n - 1) * (width + gap)
+    M.rect(left, y, width, 3, n < current and C.green or (n == current and C.accent or C.segment), 1)
+    M.text(name, left, y + 17, 13, n < current and C.text or (n == current and C.white or C.faint),
+        n == current and M.SEMIBOLD or nil, width)
+  end
+end
+
+-- ------------------------------------------------------------------ ventanas flotantes
+-- options: bg, border, passive (no recibe el raton). fn dibuja desde (0, 0), sin margenes.
+function M.window(id, x, y, w, h, options, fn)
+  options = options or NO_OPTIONS
+  ui.pushStyleColor(ui.StyleColor.WindowBg, shade(options.bg or C.bg))
+  ui.pushStyleColor(ui.StyleColor.Border, shade(options.border or C.border))
+  ui.pushStyleVar(ui.StyleVar.WindowRounding, options.rounding or 14)
+  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
+  ui.toolWindow(id, vec2(math.floor(x), math.floor(y)), vec2(w, math.ceil(h)), false, not options.passive, fn)
   ui.popStyleVar(2)
   ui.popStyleColor(2)
+end
+
+-- Los avisos de arriba (centro y derecha) se colocan uno debajo de otro, en el orden en que se
+-- dibujan. beginFrame se llama una vez por fotograma, antes de dibujar nada.
+local STACK_TOP, STACK_GAP = 32, 12
+local nextCenter, nextRight = STACK_TOP, STACK_TOP
+
+function M.beginFrame() nextCenter, nextRight = STACK_TOP, STACK_TOP end
+
+function M.placeCenter(w, h)
+  local y = nextCenter
+  nextCenter = y + h + STACK_GAP
+  return math.max(0, (M.screenSize() - w) / 2), y
+end
+
+function M.placeRight(w, h)
+  local y = nextRight
+  nextRight = y + h + STACK_GAP
+  return math.max(STACK_TOP, M.screenSize() - w - STACK_TOP), y
+end
+
+-- Arrastre de una ventana por su cabecera. state = { x, y, dragging }; reserved = ancho a la derecha
+-- que ocupan los botones. Mantiene la ventana en pantalla y devuelve true al soltarla.
+function M.drag(state, w, h, headerHeight, reserved)
+  local sw, sh = M.screenSize()
+  local mouse = ui.mousePos()
+  local over = mouse.x >= state.x and mouse.x <= state.x + w - reserved
+      and mouse.y >= state.y and mouse.y <= state.y + headerHeight
+  if not state.dragging and over and ui.mouseClicked(ui.MouseButton.Left) then state.dragging = true end
+  local released = false
+  if state.dragging then
+    if ui.mouseDown(ui.MouseButton.Left) then
+      local delta = ui.mouseDelta()
+      state.x, state.y = state.x + delta.x, state.y + delta.y
+    else
+      state.dragging, released = false, true
+    end
+  end
+  state.x = math.max(0, math.min(math.max(0, sw - w), state.x))
+  state.y = math.max(0, math.min(math.max(0, sh - h), state.y))
+  return released
+end
+
+-- Numero guardado en CSP, o el valor por defecto si no es valido.
+function M.validNumber(value, default)
+  if type(value) ~= 'number' or value ~= value or value == math.huge or value == -math.huge then return default end
+  return value
 end
 
 return M
@@ -4293,61 +4989,52 @@ end
 
 -- ===== modulo: ui/menu (src/ui/menu.lua) =====
 __modules['ui/menu'] = function()
--- Ventana principal: cabecera, barra lateral de pestanas, barra de estado y pie.
--- Para anadir una pestana: crea ui/tabs/<nombre>.lua y anadela a TABS
--- (icon = nombres de ui.Icons a probar en orden; si no hay ninguno se dibuja la inicial).
+-- Ventana principal: cabecera, navegacion con nombres, contenido de la pestana y barra de accion.
+-- Para anadir una pestana: crea ui/tabs/<nombre>.lua y anadela a TABS. Cada una devuelve:
+--   draw(x, y, w, h) -> y inferior del contenido (h = alto disponible; si no cabe hay scroll)
+--   bar(x, cy, w)    -> opcional: barra de accion fija de abajo, centrada en cy
+--   hasBar()         -> opcional: si la barra se muestra ahora mismo (por defecto, si hay bar)
 local core = import('core')
-local CONFIG = import('config')
 local admin = import('features/admin')
 local comp = import('features/competition')
+local mapvote = import('features/mapvote')
+local spectate = import('features/spectate')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, accentLine, styledButton = T.C, T.accentLine, T.styledButton
+local C = T.C
 T.applyBgAlpha(core.state.settings.bgAlpha)
 T.applyAccent(core.state.settings.accentIndex)
 
--- visible es opcional; sin ella la pestana siempre se muestra.
--- bottom = true la ancla abajo del todo de la barra lateral (en este orden: Competicion, Admin, Ajustes).
+-- group: apartado de la navegacion (nil = abajo del todo). visible es opcional.
 local TABS = {
-  { id = 'car',      label = 'tab.car',      height = 640, draw = import('ui/tabs/car'),
-    icon = { 'Car', 'Steering', 'SteeringWheel', 'Wrench' } },
-  { id = 'skin',     label = 'tab.skin',     height = 640, draw = import('ui/tabs/skin'),
-    icon = { 'Palette', 'Paintbrush', 'Brush', 'Paint' } },
-  { id = 'track',    label = 'tab.track',    height = 860, draw = import('ui/tabs/track'),
-    icon = { 'Map', 'Earth', 'Globe', 'Road' } },
-  { id = 'layouts',  label = 'tab.layouts',  height = 640, draw = import('ui/tabs/layouts'),
-    icon = { 'Layers', 'Grid', 'List', 'Folder' } },
-  { id = 'teleport', label = 'tab.teleport', height = 540, draw = import('ui/tabs/teleport'),
-    icon = { 'Crosshair', 'Target', 'Pin', 'Location' } },
-  { id = 'spectate', label = 'tab.spectate', height = 760, draw = import('ui/tabs/spectate'),
-    icon = { 'Eye', 'Binoculars', 'Search' } },
-  -- Competicion de drift: la crean los admins (juez); el resto solo la ve cuando hay una
-  -- (para unirse y seguirla). Anclada abajo, encima de Admin / Ajustes.
-  { id = 'competition', label = 'tab.competition', height = 760, draw = import('ui/tabs/competition'),
-    icon = { 'Trophy', 'Cup', 'Award', 'Medal', 'Flag' }, bottom = true,
-    visible = function()
-      return admin.data.isAdmin or comp.exists()
-    end },
-  { id = 'admin',    label = 'tab.admin',    height = 680, draw = import('ui/tabs/admin'),
-    icon = { 'Shield', 'Key', 'Lock', 'Hammer' }, bottom = true,
-    visible = function()
-      return admin.data.isAdmin or admin.data.pluginConnection == 'unavailable'
-    end },
+  { id = 'car',      label = 'tab.car',      icon = 'car',      group = 'nav.drive',  view = import('ui/tabs/car') },
+  { id = 'teleport', label = 'tab.teleport', icon = 'location', group = 'nav.drive',  view = import('ui/tabs/teleport') },
   -- Solo administradores (el servidor rechaza las acciones del resto)
-  { id = 'ghost',    label = 'tab.ghost',    height = 700, draw = import('ui/tabs/ghost'),
-    icon = { 'Ghost', 'Person', 'User', 'Video' },
-    visible = function()
-      return admin.data.isAdmin
-    end },
-  { id = 'settings', label = 'tab.settings', height = 720, draw = import('ui/tabs/settings'),
-    icon = { 'Settings', 'Gear', 'Cog' }, bottom = true },
+  { id = 'ghost',    label = 'tab.ghost',    icon = 'ghost',    group = 'nav.drive',  view = import('ui/tabs/ghost'),
+    visible = function() return admin.data.isAdmin end },
+  { id = 'spectate', label = 'tab.spectate', icon = 'eye',      group = 'nav.drive',  view = import('ui/tabs/spectate') },
+  { id = 'track',    label = 'tab.track',    icon = 'track',    group = 'nav.server', view = import('ui/tabs/track'),
+    alert = function() return mapvote.data.status and mapvote.data.status.active end },
+  { id = 'layouts',  label = 'tab.layouts',  icon = 'layouts',  group = 'nav.server', view = import('ui/tabs/layouts') },
+  -- Competicion de drift: la crean los admins (juez); el resto solo la ve cuando hay una.
+  { id = 'competition', label = 'tab.competition', icon = 'trophy', group = 'nav.server', view = import('ui/tabs/competition'),
+    visible = function() return admin.data.isAdmin or comp.exists() end,
+    alert = function() return comp.showInvite() end },
+  { id = 'admin',    label = 'tab.admin',    icon = 'shield',   group = 'nav.server', view = import('ui/tabs/admin'),
+    visible = function() return admin.data.isAdmin or admin.data.pluginConnection == 'unavailable' end },
+  { id = 'settings', label = 'tab.settings', icon = 'settings', view = import('ui/tabs/settings') },
 }
 
 local M = {}
-local dragging = false
 
--- Solo las pestanas que tocan mostrarse ahora mismo (admin.data.isAdmin puede
--- cambiar en caliente: se recalcula cada vez, es barato con esta pocas pestanas).
+local WIDTH, HEIGHT = 690, 720
+local HEADER_H, NAV_W, BAR_H = 56, 164, 64
+local PAD_X, PAD_Y = 18, 16
+local NAV_ROW, NAV_GAP = 36, 2
+local TOAST_TIME = 6 -- s que se ve un aviso del menu
+
+-- Solo las pestanas que tocan mostrarse ahora mismo (admin.data.isAdmin puede cambiar en caliente).
 local function visibleTabs()
   local out = {}
   for _, t in ipairs(TABS) do
@@ -4356,372 +5043,152 @@ local function visibleTabs()
   return out
 end
 
-local MAX_WIN_H    = 960
-local MIN_WIN_H    = 560
-local MIN_W        = 420   -- ancho minimo aunque todo quepa en menos
-local WIDTH_EXTRA  = 80    -- holgura extra de ancho para la columna principal
-local PAD_X        = 16    -- margen derecho de la columna principal
-local PAD_Y        = 12    -- margen superior/inferior de la columna principal
-local WINDOW_PADDING = vec2(16, 12) -- padding de las ventanas hijas con borde (como antes)
-local BTN_PAD      = 28    -- margen interior extra de cada boton respecto a su texto
-local GAP_SWATCH   = 5
-local SIDEBAR_W       = 58  -- ancho de la barra lateral colapsada (solo iconos)
-local SIDEBAR_GAP     = 10  -- separacion entre la barra y el contenido
-local SIDEBAR_BTN_H   = 46
-local SIDEBAR_BTN_GAP = 6
--- Color de la barra; su opacidad es la del fondo del menu (Ajustes). Como se pinta
--- encima del fondo de la ventana, la barra siempre queda algo mas opaca que el resto.
-local SIDEBAR_R, SIDEBAR_G, SIDEBAR_B = 0.055, 0.055, 0.085
-local LABEL_FONT      = 'Segoe UI;Weight=Bold'
-local LABEL_SIZE      = 17
-local SIDEBAR_PAD     = 4   -- margen interior horizontal de la barra
-local SIDEBAR_PAD_Y   = 14  -- margen arriba/abajo (libra las esquinas redondeadas de la ventana)
-local ICON_SIZE       = 24
-local STATUS_HEIGHT = 54
-local FOOTER_HEIGHT = 38
-local CONTENT_BOTTOM_MARGIN = 20
-
-local function footerText()
-  return I18N.get('menu.footer', core.state.settings.toggleKeyName)
-end
-local function requiredHeight(tabs)
-  local h = MIN_WIN_H
-  for _, tab in ipairs(tabs) do
-    local tabHeight = type(tab.height) == 'function' and tab.height(tab) or tab.height
-    h = math.max(h, tabHeight)
-  end
-  return math.min(MAX_WIN_H, h)
-end
-
--- Ancho de la ventana: barra lateral colapsada + el mayor entre el minimo, la fila
--- de colores de acento y el pie (las partes que no pueden partirse) + holgura.
--- Tambien calcula el ancho de la barra desplegada (icono + etiqueta mas larga).
--- Se cachea por idioma, tecla y pestanas visibles (Admin/Ghost aparecen en caliente).
-local cachedWidth, cachedWidthKey
-local sidebarExpandedW = SIDEBAR_W
-
--- Etiquetas de la barra en negrita con DirectWrite; si este CSP no lo soporta,
--- cae a la fuente Title normal.
-local HAS_DWRITE = ui.pushDWriteFont and ui.popDWriteFont and ui.dwriteDrawText
-    and ui.measureDWriteText and true or false
-
-local labelSizeCache = {}
-local function measureLabel(text)
-  if HAS_DWRITE then
-    ui.pushDWriteFont(LABEL_FONT)
-    local ok, size = pcall(ui.measureDWriteText, text, LABEL_SIZE)
-    ui.popDWriteFont()
-    if ok and size and size.x then return size end
-  end
-  ui.pushFont(ui.Font.Title)
-  local ok, size = pcall(ui.measureText, text)
-  ui.popFont()
-  if ok and size and size.x then return size end
-  return vec2(#text * 9, 16)
-end
-
-local function labelSize(text)
-  local size = labelSizeCache[text]
-  if not size then
-    size = measureLabel(text)
-    labelSizeCache[text] = size
-  end
-  return size
-end
-
-local function drawLabel(text, pos, color)
-  if HAS_DWRITE then
-    ui.pushDWriteFont(LABEL_FONT)
-    local ok = pcall(ui.dwriteDrawText, text, LABEL_SIZE, pos, color)
-    ui.popDWriteFont()
-    if ok then return end
-  end
-  ui.pushFont(ui.Font.Title)
-  ui.drawText(text, pos, color)
-  ui.popFont()
-end
-local function tabsKey(tabs)
-  local parts = {
-    core.state.settings.language,
-    core.state.settings.toggleKeyName,
-  }
-  for _, t in ipairs(tabs) do parts[#parts + 1] = t.id end
-  return table.concat(parts, ',')
-end
-
-local function requiredWidth(tabs)
-  local key = tabsKey(tabs)
-  if cachedWidth and cachedWidthKey == key then return cachedWidth end
-
-  local widestTabLabel = 0
+-- Pestana abierta; si dejo de estar visible (p.ej. al perder el admin), cae a la primera.
+local function activeTab(tabs)
   for _, t in ipairs(tabs) do
-    widestTabLabel = math.max(widestTabLabel, labelSize(I18N.get(t.label)).x)
+    if t.id == core.state.tab then return t end
   end
-  sidebarExpandedW = math.ceil(SIDEBAR_W + widestTabLabel + 22)
-
-  local maxAccent = 0
-  for _, a in ipairs(T.ACCENTS) do
-    maxAccent = math.max(maxAccent, T.textWidth('> ' .. I18N.get(a.name)))
-  end
-  local accentW = #T.ACCENTS * (maxAccent + BTN_PAD) + (#T.ACCENTS - 1) * GAP_SWATCH
-
-  local footerW = T.textWidth(footerText()) + 16
-  local mainW = math.max(MIN_W, accentW, footerW) + WIDTH_EXTRA
-
-  cachedWidth = math.ceil(SIDEBAR_W + SIDEBAR_GAP + mainW + PAD_X)
-  cachedWidthKey = key
-  return cachedWidth
+  core.state.tab = tabs[1].id
+  return tabs[1]
 end
 
--- Tamano de la pantalla en pixeles (con valor por defecto si el SDK no lo da).
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
-
--- Titulo "ClippingPoint": "Clipping" en color de texto y "Point" en el acento.
-local TITLE_A, TITLE_B, TITLE_SIZE = 'Clipping', 'Point', 35
-local titleWidthA, titleWidthB
-
-local function measureTitle(text, fallback)
-  if ui.measureDWriteText then
-    local ok, size = pcall(ui.measureDWriteText, text, TITLE_SIZE)
-    if ok and size and size.x > 0 then return math.ceil(size.x) end
-  end
-  return fallback
-end
+-- ------------------------------------------------------------------ cabecera
+local closeWidth = 0
 
 local function header()
-  ui.dummy(vec2(0, 2))
-  if not titleWidthA then
-    titleWidthA = measureTitle(TITLE_A, 136)
-    titleWidthB = measureTitle(TITLE_B, 86)
+  local cy = HEADER_H / 2
+  local x = PAD_X + K.text('Clipping', PAD_X, cy, 22, C.text)
+  K.text('Point', x, cy, 22, C.accentHi)
+
+  -- Cerrar, con su tecla
+  local label, key = I18N.get('menu.close'), core.state.settings.toggleKeyName
+  local textW, keyW = K.measure(label, 14, K.SEMIBOLD), K.keyWidth(key, 20)
+  closeWidth = math.ceil(textW + keyW + 32)
+  local left = WIDTH - 12 - closeWidth
+  if K.button('menu_close', '', left, cy - 15, closeWidth, 30) then core.state.open = false end
+  K.text(label, left + 12, cy, 14, C.text, K.SEMIBOLD)
+  K.key(key, left + closeWidth - 12 - keyW, cy, 20)
+
+  -- Pilotos conectados y circuito actual
+  local count = #spectate.players() + 1
+  local people = I18N.get(count == 1 and 'menu.driver' or 'menu.drivers', count)
+  local right = left - 16
+  right = right - K.textRight(people, right, cy, 14, C.dim)
+  if K.icon('people', right - 13, cy, 14, C.dim) then right = right - 22 end
+  local status = mapvote.data.status
+  if status and status.current then
+    K.textRight(mapvote.cleanName(status.current.name), right - 16, cy, 14, C.dim, nil, right - 16 - 150)
   end
-  local versionWidth, gap, rowHeight = 42, 4, 42
-  local titleWidth = titleWidthA + titleWidthB
-  local leftSpace = math.max(0, (ui.availableSpaceX() - titleWidth) / 2)
-  ui.indent(leftSpace)
-  ui.dwriteTextAligned(TITLE_A, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
-      vec2(titleWidthA, rowHeight), false, C.text)
-  ui.sameLine(0, 0)
-  ui.dwriteTextAligned(TITLE_B, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
-      vec2(titleWidthB, rowHeight), false, C.accentHi)
-  ui.sameLine(0, gap)
-  ui.dwriteTextAligned(CONFIG.version, 16, ui.Alignment.Start, ui.Alignment.End,
-      vec2(versionWidth, rowHeight), false, C.accentHi)
-  ui.unindent(leftSpace)
-  ui.dummy(vec2(0, 6))
-  accentLine()
+  K.line(0, HEADER_H, WIDTH, HEADER_H)
 end
 
--- Barra lateral: ocupa todo el alto de la ventana y al pasar el raton se despliega
--- por encima de cabecera, contenido y pie.
-local sidebarHover = false
+-- ------------------------------------------------------------------ navegacion
+local function navItem(t, y, selected)
+  local x, w = 8, NAV_W - 16
+  local pressed, hovered = K.hit('nav_' .. t.id, x, y, w, NAV_ROW)
+  if selected then
+    K.rect(x, y, w, NAV_ROW, C.accent, 8)
+  elseif hovered then
+    K.rect(x, y, w, NAV_ROW, C.cardHover, 8)
+  end
+  local cy = y + NAV_ROW / 2
+  local color = selected and C.white or C.text
+  local label = I18N.get(t.label)
+  if not K.icon(t.icon, x + 18, cy, 16, color) then
+    K.textCenter(label:match('^[%z\1-\127\194-\244][\128-\191]*') or '', x + 18, cy, 14, color, K.BOLD)
+  end
+  K.text(label, x + 36, cy, 15, color, selected and K.SEMIBOLD or nil, w - 42)
+  if not selected and t.alert and t.alert() then
+    ui.drawCircleFilled(vec2(x + w - 12, cy), 4, C.accentHi, 16)
+  end
+  if pressed then core.state.tab = t.id end
+end
 
-local function ensureActiveTab(tabs)
-  -- Si la pestana activa dejo de estar visible (p.ej. Admin al perder el admin), cae a la primera.
+local function navigation(tabs, selected, height)
+  local y = HEADER_H + 10
+  local group
   for _, t in ipairs(tabs) do
-    if t.id == core.state.tab then return end
-  end
-  if tabs[1] then core.state.tab = tabs[1].id end
-end
-
--- Boton de la barra: fondo con styledButton y encima icono (columna fija) + etiqueta si esta desplegada.
-local function sidebarButton(id, width, selected, drawIcon, label)
-  local p = ui.getCursor()
-  local pressed = styledButton('##sidebar_' .. id, vec2(width, SIDEBAR_BTN_H), selected)
-  local iconCenter = p + vec2((SIDEBAR_W - SIDEBAR_PAD * 2) / 2, SIDEBAR_BTN_H / 2)
-  drawIcon(iconCenter)
-  if label then
-    local textPos = p + vec2(SIDEBAR_W - SIDEBAR_PAD, (SIDEBAR_BTN_H - labelSize(label).y) / 2)
-    drawLabel(label, textPos, C.text)
-  end
-  return pressed
-end
-
-local function tabIconDrawer(t)
-  return function(center)
-    if T.icon(t.icon or {}, center, ICON_SIZE, C.text) then return end
-    -- Fallback: inicial de la etiqueta.
-    local initial = string.upper(string.sub(I18N.get(t.label), 1, 1))
-    drawLabel(initial, center - labelSize(initial) / 2, C.text)
-  end
-end
-
-local function drawSidebar(tabs, width, height, expanded)
-  local btnW = width - SIDEBAR_PAD * 2
-  local function place(y) ui.setCursor(vec2(SIDEBAR_PAD, y)) end
-  local function select(t) core.state.tab = t.id end
-
-  ui.drawRectFilled(vec2(0, 0), vec2(width, height),
-      rgbm(SIDEBAR_R, SIDEBAR_G, SIDEBAR_B, T.bgAlpha), 16)
-
-  local y = SIDEBAR_PAD_Y
-  local bottom = {}
-  for _, t in ipairs(tabs) do
-    if t.bottom then
-      bottom[#bottom + 1] = t
-    else
-      place(y)
-      if sidebarButton(t.id, btnW, core.state.tab == t.id, tabIconDrawer(t),
-          expanded and I18N.get(t.label) or nil) then
-        select(t)
+    if t.group then
+      if t.group ~= group then
+        y = y + (group and 10 or 2)
+        K.text(I18N.get(t.group), 18, y + 8, 12, C.faint, K.SEMIBOLD)
+        y = y + 20 + NAV_GAP
+        group = t.group
       end
-      y = y + SIDEBAR_BTN_H + SIDEBAR_BTN_GAP
+      navItem(t, y, t == selected)
+      y = y + NAV_ROW + NAV_GAP
+    else
+      navItem(t, math.max(y, height - 10 - NAV_ROW), t == selected)
     end
-  end
-
-  -- Las pestanas 'bottom' (Competicion, Admin y Ajustes) se apilan desde abajo del todo.
-  local by = height - SIDEBAR_PAD_Y - #bottom * SIDEBAR_BTN_H - (#bottom - 1) * SIDEBAR_BTN_GAP
-  for _, t in ipairs(bottom) do
-    place(math.max(y, by))
-    if sidebarButton(t.id, btnW, core.state.tab == t.id, tabIconDrawer(t),
-        expanded and I18N.get(t.label) or nil) then
-      select(t)
-    end
-    by = by + SIDEBAR_BTN_H + SIDEBAR_BTN_GAP
-  end
-
-  if expanded then
-    -- Linea de acento en el borde derecho para separarla del contenido que tapa.
-    ui.drawRectFilled(vec2(width - 2, 16), vec2(width, height - 16), C.accent, 1)
   end
 end
 
-local function drawStatus()
+-- ------------------------------------------------------------------ avisos
+-- Ultimo aviso del menu (core.notify), sobre el contenido. Es una ventana hija para quedar encima
+-- de las listas, y se dibuja la ultima.
+local function toast(bottom)
   local state = core.state
-  if state.message ~= '' and os.clock() - state.messageTime < 6 then
-    ui.dummy(vec2(0, 8))
-    ui.pushStyleColor(ui.StyleColor.ChildBg, C.surface)
-    ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    ui.childWindow('cp_status', vec2(-0.1, 46), false, function()
-      ui.dummy(vec2(0, 2))
-      ui.indent(8)
-      ui.pushFont(ui.Font.Small)
-      ui.textWrapped(state.message)
-      ui.popFont()
-    end)
-    ui.popStyleVar(1)
-    ui.popStyleColor(1)
-  else
-    ui.dummy(vec2(0, STATUS_HEIGHT))
-  end
-end
-
---Si el fondo sale descolocado o doble, pon OWN_BG = false para volver al comportamiento anterior.
-local OWN_BG = true
-
-local function drawBackground()
-  ui.drawRectFilled(vec2(0, 0), ui.windowSize(), C.bg, 16)
-end
-
-local NO_SCROLL = bit.bor(ui.WindowFlags.NoScrollbar, ui.WindowFlags.NoScrollWithMouse)
-
--- Columna principal (a la derecha de la barra colapsada): cabecera, contenido, estado y pie.
-local function drawMainColumn(activeTab)
-  header()
-  local reservedHeight = FOOTER_HEIGHT + STATUS_HEIGHT
-  local contentHeight = math.max(1,
-      ui.availableSpaceY() - reservedHeight - CONTENT_BOTTOM_MARGIN)
-  ui.childWindow('cp_menu_tab_content', vec2(-0.1, contentHeight), false, function()
-    if activeTab then activeTab.draw() end
+  if state.message == '' or os.clock() - state.messageTime > TOAST_TIME then return end
+  local x, w = NAV_W + PAD_X, WIDTH - NAV_W - PAD_X * 2
+  local h = K.wrapHeight(state.message, w - 32, 14) + 20
+  K.child('cp_menu_toast', x, bottom - h - 10, w, h, K.FIXED_FLAGS, function()
+    K.rect(0, 0, w, h, T.hex('2b2f3c'), 10)
+    K.outline(0, 0, w, h, C.fieldLine, 10)
+    K.rect(0, 8, 3, h - 16, C.accent, 1)
+    K.wrap(state.message, 16, 10, w - 32, 14, C.text)
   end)
-
-  drawStatus()
-  ui.dummy(vec2(0, 6))
-  ui.pushStyleColor(ui.StyleColor.Text, C.accentHi)
-  ui.textAligned(footerText(), vec2(0.5, 0.5), vec2(ui.availableSpaceX(), 32))
-  ui.popStyleColor(1)
 end
 
-local function drawMenu()
+-- ------------------------------------------------------------------ ventana
+local function drawMenu(height)
   local tabs = visibleTabs()
-  if OWN_BG then drawBackground() end
-  ensureActiveTab(tabs)
-  local activeTab
-  for _, tab in ipairs(tabs) do
-    if core.state.tab == tab.id then
-      activeTab = tab
-      break
-    end
+  local tab = activeTab(tabs)
+  local view = tab.view
+  local hasBar = view.bar ~= nil and (not view.hasBar or view.hasBar())
+  local bottom = height - (hasBar and BAR_H or 0)
+  local mainW = WIDTH - NAV_W
+
+  -- El fondo se pinta aqui y no con WindowBg para que respete las esquinas redondeadas.
+  K.rect(0, 0, WIDTH, height, C.bg, 14)
+  local corners = ui.CornerFlags or {}
+  ui.drawRectFilled(vec2(0, HEADER_H), vec2(NAV_W, height), C.shade, 14, corners.BottomLeft)
+  if hasBar then
+    ui.drawRectFilled(vec2(NAV_W, bottom), vec2(WIDTH, height), C.shade, 14, corners.BottomRight)
+    K.line(NAV_W, bottom, WIDTH, bottom)
   end
+  K.line(NAV_W, HEADER_H, NAV_W, height)
 
-  local winSize = ui.windowSize()
+  header()
+  navigation(tabs, tab, height)
 
-  -- Hover con el ancho actual (desplegada si ya lo estaba) para no parpadear en el borde.
-  local currentW = sidebarHover and sidebarExpandedW or SIDEBAR_W
-  local origin = ui.windowPos()
-  local mouse = ui.mousePos()
-  sidebarHover = mouse.x >= origin.x and mouse.x <= origin.x + currentW
-      and mouse.y >= origin.y and mouse.y <= origin.y + winSize.y
-  local sidebarW = sidebarHover and sidebarExpandedW or SIDEBAR_W
-
-  -- La ventana va sin padding (para que la barra llegue al borde); las hijas con borde
-  -- de las pestanas siguen usando el padding de siempre.
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, WINDOW_PADDING)
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0))
-
-  -- Columna principal primero...
-  local mainX = SIDEBAR_W + SIDEBAR_GAP
-  ui.setCursor(vec2(mainX, PAD_Y))
-  ui.childWindow('cp_menu_main', vec2(winSize.x - mainX - PAD_X, winSize.y - PAD_Y * 2),
-      false, NO_SCROLL, function() drawMainColumn(activeTab) end)
-  ui.popStyleColor(1)
-
-  -- ...y la barra despues, para que al desplegarse quede por encima y reciba el raton.
-  ui.setCursor(vec2(0, 0))
-  -- ChildBg transparente: el fondo lo pinta drawSidebar (si no, la opacidad se sumaria dos veces).
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 16)
-  ui.childWindow('cp_menu_sidebar', vec2(sidebarW, winSize.y), false, NO_SCROLL, function()
-    drawSidebar(tabs, sidebarW, winSize.y, sidebarHover)
+  local areaH = bottom - HEADER_H - 1
+  K.list('cp_menu_' .. tab.id, NAV_W + 1, HEADER_H + 1, mainW - 1, areaH, tab.contentHeight or 0, function(w)
+    tab.contentHeight = view.draw(PAD_X, PAD_Y, w - PAD_X * 2, areaH - PAD_Y * 2) + PAD_Y
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(1)
+  if hasBar then view.bar(NAV_W + PAD_X, bottom + BAR_H / 2, mainW - PAD_X * 2) end
+  toast(bottom)
 end
+
+local drag = { x = 0, y = 0, dragging = false }
 
 function M.drawWindow()
   local s = core.state.settings
-  local tabs = visibleTabs()
-  local w = requiredWidth(tabs)
-  local sw, sh = screenSize()
-  local h = math.min(requiredHeight(tabs) + 40, math.max(320, sh - 24))
-  -- % del espacio libre: 0% pega la ventana al borde, 100% al borde opuesto (nunca se sale).
-  local maxX, maxY = math.max(0, sw - w), math.max(0, sh - h)
-  local x = s.posX * maxX
-  local y = s.posY * maxY
-
-  local mouse = ui.mousePos()
-  -- La cabecera empieza a la derecha de la barra lateral (y no cuenta si la barra esta desplegada).
-  local overHeader = not sidebarHover
-      and mouse.x >= x + SIDEBAR_W and mouse.x <= x + w
-      and mouse.y >= y + 12 and mouse.y <= y + 82
-  if ui.mouseClicked(ui.MouseButton.Left) and overHeader then
-    dragging = true
+  local sw, sh = K.screenSize()
+  local height = math.min(HEIGHT, math.max(320, sh - 24))
+  -- La posicion se guarda como fraccion del espacio libre: 0 pega la ventana al borde izquierdo o
+  -- superior y 1 al opuesto, asi vale para cualquier resolucion.
+  local maxX, maxY = math.max(0, sw - WIDTH), math.max(0, sh - height)
+  drag.x, drag.y = s.posX * maxX, s.posY * maxY
+  local released = K.drag(drag, WIDTH, height, HEADER_H, closeWidth + 12)
+  if drag.dragging then
+    s.posX = maxX > 0 and drag.x / maxX or 0
+    s.posY = maxY > 0 and drag.y / maxY or 0
   end
-  if dragging then
-    if ui.mouseDown(ui.MouseButton.Left) then
-      local delta = ui.mouseDelta()
-      x = math.max(0, math.min(maxX, x + delta.x))
-      y = math.max(0, math.min(maxY, y + delta.y))
-      s.posX = maxX > 0 and x / maxX or 0
-      s.posY = maxY > 0 and y / maxY or 0
-      core.persistSettings()
-    else
-      dragging = false
-    end
-  end
+  if released then core.persistSettings() end
 
-  ui.pushStyleColor(ui.StyleColor.WindowBg, OWN_BG and rgbm(0, 0, 0, 0) or C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 16)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('clippingpoint/main', vec2(x, y), vec2(w, h), false, true, drawMenu)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
+  K.window('clippingpoint/main', drag.x, drag.y, WIDTH, height, { bg = rgbm(0, 0, 0, 0) }, function()
+    drawMenu(height)
+  end)
 end
 
 return M
@@ -4730,47 +5197,32 @@ end
 -- ===== modulo: ui/spectate_hud (src/ui/spectate_hud.lua) =====
 __modules['ui/spectate_hud'] = function()
 -- Ventana de telemetria del espectador (se ve aunque el menu este cerrado).
--- Una columna por coche en el plano (objetivo y acompanante). Cada columna: cabecera,
--- barras de pedales (casilla "pedales") y volante (casilla "volante").
+-- Una columna por coche en el plano (objetivo y acompanante). Cada columna: nombre, angulo,
+-- velocidad y marcha, volante (opcion "volante") y barras de pedales (opcion "pedales").
 local spectate = import('features/spectate')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
 local C = T.C
 
 local M = {}
 
-local COL_W = 230
-local GAP = 12
-local PAD = vec2(12, 10)
-local HEADER_H = 50
-local PEDALS_H = 132
-local WHEEL_H = 124
-local BAR_H = 92
-local EYE_W, EYE_H = 32, 24
+local COL_W, PAD = 266, 16
+local HEADER_H = 106
+local BAR_ROW = 20
+local MARGIN_X, MARGIN_BOTTOM = 32, 84
 
 -- Contacto entre los dos coches del plano: el fondo parpadea en rojo FLASH_PULSES veces.
 local FLASH_TIME = 0.7
 local FLASH_PULSES = 2
 local FLASH_BG = rgbm(0.75, 0.06, 0.06, 0.92)
-local FLASH_BORDER = rgbm(1.00, 0.20, 0.20, 1)
 
-local NO_DATA = rgbm(0.35, 0.35, 0.40, 0.6)
-local TRACK = rgbm(1, 1, 1, 0.08)
-local WHEEL_RING = rgbm(0.92, 0.95, 0.925, 0.85)
 local PEDALS = {
-  { key = 'gas',       label = 'spectate.hud_gas',       color = rgbm(0.30, 0.90, 0.40, 1) },
-  { key = 'brake',     label = 'spectate.hud_brake',     color = rgbm(1.00, 0.30, 0.30, 1) },
-  { key = 'clutch',    label = 'spectate.hud_clutch',    color = rgbm(0.30, 0.60, 1.00, 1) },
-  { key = 'handbrake', label = 'spectate.hud_handbrake', color = rgbm(1.00, 0.70, 0.20, 1) },
+  { key = 'gas',       label = 'spectate.hud_gas',       color = T.hex('35c76b') },
+  { key = 'brake',     label = 'spectate.hud_brake',     color = T.hex('ff5558') },
+  { key = 'clutch',    label = 'spectate.hud_clutch',    color = T.hex('4c93ff') },
+  { key = 'handbrake', label = 'spectate.hud_handbrake', color = T.hex('ffb02e') },
 }
-
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
 
 local function gearText(g)
   if g == nil then return '-' end
@@ -4779,98 +5231,72 @@ local function gearText(g)
   return tostring(g)
 end
 
-local function textAt(text, pos, color, font)
-  ui.setCursor(pos)
-  if font then ui.pushFont(font) end
-  ui.textColored(text, color)
-  if font then ui.popFont() end
+-- Punto sobre la circunferencia: angulo 0 arriba, positivo en sentido horario.
+local function onCircle(cx, cy, r, a) return cx + math.sin(a) * r, cy - math.cos(a) * r end
+
+local function drawWheel(steer, cx, cy)
+  local r, a = 25, math.rad(steer or 0)
+  local ring = T.hex('e6e9ec')
+  ui.drawCircle(vec2(cx, cy), r, ring, 48, 5)
+  -- Radios: izquierda, derecha y abajo (como un volante de 3 brazos).
+  for _, offset in ipairs({ -math.pi / 2, math.pi / 2, math.pi }) do
+    local x, y = onCircle(cx, cy, r - 2, a + offset)
+    K.line(cx, cy, x, y, ring, 5)
+  end
+  -- Marca de centro arriba, en el color de acento.
+  local x1, y1 = onCircle(cx, cy, r - 5, a)
+  local x2, y2 = onCircle(cx, cy, r + 4, a)
+  K.line(x1, y1, x2, y2, C.accentHi, 7)
 end
 
-local function centeredText(text, centerX, y, color)
-  local w = T.textWidth(text)
-  textAt(text, vec2(centerX - w / 2, y), color)
+-- Cifra con su unidad debajo. Devuelve la x donde empieza la siguiente.
+local function figure(value, unit, x, y, size, weight)
+  local width = K.text(value, x, y + 17, size, C.text, weight)
+  local unitWidth = K.text(unit, x, y + 42, 13, C.dim)
+  return x + math.max(width, unitWidth, size * 1.3) + 16
 end
 
--- Boton del ojo: solo en los coches que NO son el foco (pulsarlo cambia el foco a ese coche).
--- Que falte el boton ya indica cual es el piloto que se esta viendo.
-local function eyeButton(index, pos)
-  ui.setCursor(pos)
-  if T.styledButton('##spect_eye_' .. index, vec2(EYE_W, EYE_H), false) then
-    spectate.focus(index)
-  end
-  if ui.itemHovered() then
-    ui.setTooltip(I18N.get('spectate.hud_focus'))
-  end
-  local center = pos + vec2(EYE_W / 2, EYE_H / 2)
-  if not T.icon({ 'Eye' }, center, 16, C.text) then
-    centeredText('o', center.x, center.y - 8, C.text)
+local function drawPedals(t, x, y)
+  local w = COL_W - PAD * 2
+  for n, p in ipairs(PEDALS) do
+    local cy = y + (n - 0.5) * BAR_ROW
+    K.text(I18N.get(p.label), x, cy, 13, C.dim, nil, 62)
+    local value = t[p.key]
+    if value ~= nil then
+      value = math.max(0, math.min(1, value))
+      K.rect(x + 68, cy - 4, w - 102, 8, C.track, 4)
+      if value > 0.005 then K.rect(x + 68, cy - 4, math.max(6, (w - 102) * value), 8, p.color, 4) end
+      K.textRight(string.format('%d', math.floor(value * 100 + 0.5)), x + w, cy, 13, C.text)
+    else
+      K.rect(x + 68, cy - 4, w - 102, 8, C.card, 4)
+      K.textRight('—', x + w, cy, 13, C.dim)
+    end
   end
 end
 
-local function drawHeader(index, t, origin)
-  local name = ac.getDriverName(index) or ''
-  local nameRight = origin.x + COL_W
-  if index ~= spectate.data.target then
-    eyeButton(index, vec2(origin.x + COL_W - EYE_W, origin.y))
-    nameRight = nameRight - EYE_W - 6
+local function drawColumn(index, left, settings)
+  local t = spectate.telemetryFor(index)
+  if not t then return end
+  local x, right = left + PAD, left + COL_W - PAD
+  local nameRight
+  if index == spectate.data.target then
+    nameRight = K.pill(I18N.get('spectate.on_camera'), right, 24, 'red')
+  else
+    local pressed
+    pressed, nameRight = K.buttonRight('spect_eye_' .. index, I18N.get('spectate.hud_focus'), right, 12, 24, { icon = 'eye' })
+    if pressed then spectate.focus(index) end
   end
-  ui.pushClipRect(origin, vec2(nameRight, origin.y + 26), true)
-  textAt(name, origin, C.text, ui.Font.Title)
-  ui.popClipRect()
+  K.text(ac.getDriverName(index) or '', x, 24, 15, C.text, K.SEMIBOLD, nameRight - x - 8)
+
   if spectate.isHiddenGhost(index) then
-    textAt(I18N.get('spectate.ghost_waiting'), origin + vec2(0, 26), C.dim)
+    K.wrap(I18N.get('spectate.ghost_waiting'), x, 46, COL_W - PAD * 2, 13, C.dim)
     return
   end
-  local line = string.format('%d km/h   %s   %s %d°', math.floor((t.speed or 0) + 0.5),
-      I18N.get('spectate.hud_gear', gearText(t.gear)), I18N.get('spectate.hud_angle'),
-      math.floor(math.abs(t.drift or 0) + 0.5))
-  textAt(line, origin + vec2(0, 26), C.dim)
-end
-
-local function drawPedals(t, origin)
-  local slotW = COL_W / #PEDALS
-  local barW = 22
-  for n, p in ipairs(PEDALS) do
-    local cx = origin.x + slotW * (n - 0.5)
-    local top = origin.y
-    local bottom = top + BAR_H
-    local x1, x2 = cx - barW / 2, cx + barW / 2
-    ui.drawRectFilled(vec2(x1, top), vec2(x2, bottom), TRACK, 4)
-    local v = t[p.key]
-    if v ~= nil then
-      v = math.max(0, math.min(1, v))
-      if v > 0.005 then
-        ui.drawRectFilled(vec2(x1, bottom - BAR_H * v), vec2(x2, bottom), p.color, 4)
-      end
-      centeredText(string.format('%d', math.floor(v * 100 + 0.5)), cx, bottom + 4, C.text)
-    else
-      ui.drawRectFilled(vec2(x1, top), vec2(x2, bottom), NO_DATA, 4)
-      centeredText('—', cx, bottom + 4, C.dim)
-    end
-    centeredText(I18N.get(p.label), cx, bottom + 20, C.dim)
-  end
-end
-
--- Punto sobre la circunferencia: angulo 0 arriba, positivo en sentido horario.
-local function onCircle(c, r, a)
-  return c + vec2(math.sin(a) * r, -math.cos(a) * r)
-end
-
-local function drawWheel(t, origin)
-  local r = 44
-  local c = vec2(origin.x + COL_W / 2, origin.y + r + 4)
-  local steer = t.steer or 0
-  local a = math.rad(steer)
-  local ring = WHEEL_RING
-  ui.drawCircle(c, r, ring, 48, 7)
-  -- Radios: izquierda, derecha y abajo (como un volante de 3 brazos).
-  for _, off in ipairs({ -math.pi / 2, math.pi / 2, math.pi }) do
-    ui.drawLine(onCircle(c, 9, a + off), onCircle(c, r - 3, a + off), ring, 5)
-  end
-  ui.drawCircleFilled(c, 10, ring, 24)
-  -- Marca de centro arriba, en el color de acento.
-  ui.drawLine(onCircle(c, r - 6, a), onCircle(c, r + 4, a), C.accentHi, 7)
-  centeredText(string.format('%d°', math.floor(steer + 0.5)), c.x, c.y + r + 8, C.text)
+  local next = figure(string.format('%d°', math.floor(math.abs(t.drift or 0) + 0.5)), I18N.get('spectate.hud_angle'), x, 42, 32, K.BOLD)
+  next = figure(tostring(math.floor((t.speed or 0) + 0.5)), 'km/h', next, 42, 22, K.SEMIBOLD)
+  figure(gearText(t.gear), I18N.get('spectate.hud_gear'), next, 42, 22, K.SEMIBOLD)
+  if settings.showWheel then drawWheel(t.steer, right - 29, 70) end
+  if settings.showPedals then drawPedals(t, x, HEADER_H) end
 end
 
 -- 0..1: intensidad del parpadeo rojo (|sin| da un pulso por cada medio periodo).
@@ -4887,56 +5313,24 @@ local function mix(a, b, k)
       a.mult + (b.mult - a.mult) * k)
 end
 
-local function columnHeight(s)
-  local h = HEADER_H
-  if s.showPedals then h = h + PEDALS_H end
-  if s.showWheel then h = h + WHEEL_H end
-  return h
-end
-
-local function drawColumn(index, x0, s)
-  local t = spectate.telemetryFor(index)
-  if not t then return end
-  local y = PAD.y
-  drawHeader(index, t, vec2(x0, y))
-  y = y + HEADER_H
-  if s.showPedals then
-    drawPedals(t, vec2(x0, y))
-    y = y + PEDALS_H
-  end
-  if s.showWheel then
-    drawWheel(t, vec2(x0, y))
-  end
-end
-
 function M.draw()
   local data = spectate.data
-  local s = data.settings
   if not data.active or not data.target then return end
-  -- Sin pedales ni volante se sigue mostrando la cabecera de cada coche (nombre, datos y el
-  -- boton del ojo para cambiar el foco).
-
+  -- Sin pedales ni volante se siguen viendo el nombre, las cifras y el boton para cambiar de coche.
   local columns = { data.target }
   if data.companion then columns[2] = data.companion end
 
-  local width = PAD.x * 2 + #columns * COL_W + (#columns - 1) * GAP
-  local height = PAD.y * 2 + columnHeight(s)
-  local sw, sh = screenSize()
-  -- Abajo a la derecha, separado del borde.
-  local position = vec2(math.max(0, sw - width - 24), math.max(0, sh - height - 120))
-
+  local width = #columns * COL_W
+  local height = HEADER_H + (data.settings.showPedals and #PEDALS * BAR_ROW + 12 or 0)
+  local sw, sh = K.screenSize()
   local flash = flashAmount()
-  ui.pushStyleColor(ui.StyleColor.WindowBg, flash > 0 and mix(C.bg, FLASH_BG, flash) or C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, flash > 0 and mix(C.accent, FLASH_BORDER, flash) or C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('clippingpoint/spectate_hud', position, vec2(width, height), false, true, function()
+  K.window('clippingpoint/spectate_hud', math.max(0, sw - width - MARGIN_X), math.max(0, sh - height - MARGIN_BOTTOM), width, height,
+      { bg = flash > 0 and mix(C.bg, FLASH_BG, flash) or C.bg }, function()
     for n, index in ipairs(columns) do
-      drawColumn(index, PAD.x + (n - 1) * (COL_W + GAP), s)
+      if n > 1 then K.line((n - 1) * COL_W, 0, (n - 1) * COL_W, height) end
+      drawColumn(index, (n - 1) * COL_W, data.settings)
     end
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M
@@ -4944,174 +5338,228 @@ end
 
 -- ===== modulo: ui/tabs/admin (src/ui/tabs/admin.lua) =====
 __modules['ui/tabs/admin'] = function()
--- Pestana: Admin (solo visible si esta conexion entro con /admin <contraseña>).
--- Incluye acciones de chat y cambio directo de preset validado por el servidor.
-local T = import('ui/theme')
-local I18N = import('i18n')
+-- Pestana: administracion (jugadores, votacion y preset del servidor). El servidor vuelve a
+-- comprobar que quien pide cada accion es administrador.
+local core = import('core')
 local admin = import('features/admin')
-local C, sectionTitle, styledButton, smallText = T.C, T.sectionTitle, T.styledButton, T.smallText
+local mapvote = import('features/mapvote')
+local spectate = import('features/spectate')
+local T = import('ui/theme')
+local K = import('ui/kit')
+local I18N = import('i18n')
+local C = T.C
 
--- [VERIFICAR] nombre de la funcion de CSP para enviar un mensaje de chat local (se asume ac.sendChatMessage).
-local function sendChat(cmd)
-  local ok = pcall(ac.sendChatMessage, cmd)
-  if not ok then ac.log(I18N.get('admin.send_error', cmd)) end
+local data = admin.data
+local ROW_H, GAP, CARD_H = 40, 4, 64
+
+local function sendChat(command)
+  if not pcall(ac.sendChatMessage, command) then core.notify(I18N.get('admin.send_error', command)) end
 end
 
-return function()
-  local data = admin.data
-  sectionTitle(I18N.get('tab.admin'), C.accentHi)
-  -- Antes del aviso de conexion: un fallo al cargar los presets no debe ocultar este boton.
+local function failed() return data.pluginConnection == 'unavailable' or data.presetsState == 'error' end
+
+-- Tarjeta con icono, titulo y explicacion; right = donde empiezan sus botones.
+local function cardText(icon, title, note, x, y, right)
+  K.icon(icon, x + 22, y + CARD_H / 2, 16)
+  K.pair(title, note, x + 40, y + CARD_H / 2, right - x - 52)
+end
+
+local function drawPlayers(x, y, w)
+  local count = #spectate.players() + 1
+  K.card(x, y, w, CARD_H)
+  local label = data.playersOpen and I18N.get('players.close') or I18N.get(count == 1 and 'players.manage_one' or 'players.manage', count)
+  local pressed, left = K.buttonRight('admin_players', label, x + w - 14, y + 17, 30)
+  cardText('people', I18N.get('players.title'), I18N.get('admin.players_note'), x, y, left)
+  if pressed then data.playersOpen = not data.playersOpen end
+end
+
+local function drawTracks(x, y, w)
+  local status = mapvote.data.status
+  local busy = status ~= nil and (status.active or status.changing)
+  local note = I18N.get('admin.no_vote')
+  if status and status.changing then
+    note = I18N.get('track.changing')
+  elseif status and status.active and status.proposal then
+    note = I18N.get('admin.vote_active', mapvote.cleanName(status.proposal.name))
+  end
+  K.card(x, y, w, CARD_H)
+  local reload, left = K.buttonRight('admin_reload', '', x + w - 14, y + 17, 30, { icon = 'refresh', tooltip = I18N.get('admin.reload') })
+  local cancel, cancelLeft = K.buttonRight('admin_cancel', I18N.get('admin.cancel'), left - 10, y + 17, 30, { disabled = not busy })
+  cardText('track', I18N.get('admin.tracks'), note, x, y, cancelLeft)
+  if reload then sendChat('/mapreload') elseif cancel then sendChat('/mapcancel') end
+end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  local bottom = y + h
+  y = K.heading(I18N.get('admin.title'), nil, x, y, w) + 12
+  -- Antes del aviso de conexion: un fallo al cargar los presets no debe ocultar los jugadores.
   if data.isAdmin then
-    if styledButton(I18N.get('players.manage'), vec2(-0.1, 36), data.playersOpen) then
-      data.playersOpen = not data.playersOpen
-    end
-    ui.dummy(vec2(0, 4))
+    drawPlayers(x, y, w)
+    y = y + CARD_H + 12
   end
-  if data.pluginConnection == 'unavailable' or data.presetsState == 'error' then
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then admin.retry() end
-    return
+  if failed() then
+    local lower, retry = K.notice('admin_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then admin.retry() end
+    return lower
   end
+  drawTracks(x, y, w)
+  y = y + CARD_H + 12
 
-  smallText(I18N.get('admin.description'))
-  ui.dummy(vec2(0, 8))
-
-  if styledButton(I18N.get('admin.cancel'), vec2(-0.1, 32)) then
-    sendChat('/mapcancel')
+  K.pair(I18N.get('admin.presets'), I18N.get('admin.presets_note'), x, y + 19, w)
+  y = y + 50
+  if #data.presets == 0 then
+    return (K.notice('presets_empty', I18N.get(data.presetsState == 'ok' and 'admin.presets_empty' or 'common.loading'), nil, x, y, w))
   end
-  if styledButton(I18N.get('admin.reload'), vec2(-0.1, 32)) then
-    sendChat('/mapreload')
-  end
-
-  sectionTitle(I18N.get('admin.presets'), C.accentHi)
-  smallText(I18N.get('admin.presets_description'))
-  ui.dummy(vec2(0, 4))
-
-  if data.presetsState == 'loading' then
-    smallText(I18N.get('admin.presets_loading'))
-  elseif data.presetsState == 'error' then
-    smallText(I18N.get('admin.presets_load_error', data.presetsError or ''))
-    if styledButton(I18N.get('common.retry'), vec2(-0.1, 30), true) then admin.loadPresets() end
-  elseif #data.presets == 0 then
-    smallText(I18N.get('admin.presets_empty'))
-  else
-    ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-    ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    ui.childWindow('cp_admin_presets', vec2(-0.1, 190), false, function()
-      for _, preset in ipairs(data.presets) do
-        local label = preset.name
-        if preset.current then
-          label = label .. ' (' .. I18N.get('admin.preset_current') .. ')'
-        end
-        if styledButton(label .. '##preset_' .. preset.id, vec2(-0.1, 30),
-            data.selectedPreset == preset.id, preset.current) then
-          data.selectedPreset = preset.id
-        end
+  local listHeight = math.max(ROW_H * 3, bottom - y)
+  K.list('cp_admin_presets', x, y, w, listHeight, #data.presets * (ROW_H + GAP) - GAP, function(width)
+    for n, preset in ipairs(data.presets) do
+      local rowY = (n - 1) * (ROW_H + GAP)
+      local selected = not preset.current and data.selectedPreset == preset.id
+      if K.row('preset_' .. preset.id, 0, rowY, width, ROW_H, selected) and not preset.current then
+        data.selectedPreset = preset.id
       end
-    end)
-    ui.popStyleVar(1)
-    ui.popStyleColor(1)
-
-    ui.dummy(vec2(0, 6))
-    if styledButton(I18N.get('admin.preset_apply'), vec2(-0.1, 36), true,
-        data.selectedPreset == nil) then
-      admin.changePreset(data.selectedPreset)
+      local right = width - 12
+      if preset.current then
+        right = K.pill(I18N.get('admin.preset_current'), right, rowY + ROW_H / 2, 'green')
+      elseif selected then
+        K.icon('check', right - 8, rowY + ROW_H / 2, 16)
+        right = right - 26
+      end
+      K.text(preset.name, 12, rowY + ROW_H / 2, 15, C.text, K.SEMIBOLD, right - 22)
     end
-  end
+  end)
+  return y + listHeight
 end
+
+function M.hasBar() return data.isAdmin and not failed() and #data.presets > 0 end
+
+function M.bar(x, cy, w)
+  local selected
+  for _, preset in ipairs(data.presets) do
+    if preset.id == data.selectedPreset and not preset.current then selected = preset end
+  end
+  local pressed, left = K.buttonRight('preset_apply', I18N.get('admin.preset_apply'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not selected })
+  if selected then
+    local count = #spectate.players() + 1
+    K.pair(I18N.get('admin.preset_change', selected.name), I18N.get(count == 1 and 'admin.preset_kicks_one' or 'admin.preset_kicks', count),
+        x, cy, left - x - 12)
+  else
+    K.pair(I18N.get('admin.preset_pick'), I18N.get('admin.preset_pick_note'), x, cy, left - x - 12)
+  end
+  if pressed then admin.changePreset(selected.id) end
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/car (src/ui/tabs/car.lua) =====
 __modules['ui/tabs/car'] = function()
--- Pestana: cambio de coche (lista de plazas libres leida del servidor).
--- Misma estructura que la de skins: textos, recargar, lista con imagen y aplicar.
+-- Pestana: coche y skin. Dos vistas (core.state.carView): elegir otro coche del servidor, que
+-- reconecta, o cambiar la skin del coche actual, que solo se ve en este equipo (ui/tabs/skin).
 local core = import('core')
 local carFeat = import('features/car')
+local skinView = import('ui/tabs/skin')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local cars = carFeat.data
+local ROW_H, GAP = 58, 4
+local NO_PREVIEW = 'color::30303A'
 
-return function()
-  local state = core.state
-
-  sectionTitle(I18N.get('car.title'), C.accentHi)
-  smallText(I18N.get('car.reconnect_note'))
-  smallText(I18N.get('car.current', tostring(ac.getCarID(0))), C.text)
-  ui.dummy(vec2(0, 4))
-
-  -- Sin lista: aviso y boton de recarga (como "sin skins")
-  if cars.status == 'error' then
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 8))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 34), true) then carFeat.refresh() end
-    return
-  elseif cars.status == 'loading' and #cars.list == 0 then
-    smallText(I18N.get('car.loading'))
-    return
-  elseif #cars.list == 0 then
-    smallText(I18N.get('car.empty'))
-    ui.dummy(vec2(0, 8))
-    if styledButton(I18N.get('car.reload'), vec2(-0.1, 34), true) then carFeat.refresh() end
-    return
-  end
-
-  -- Si la seleccion previa ya no existe en la lista (cambio de preset, etc.), se olvida.
-  local selected
+-- Coche elegido, si sigue en la lista (puede desaparecer al cambiar de preset).
+local function selectedCar()
   for _, c in ipairs(cars.list) do
-    if c.id == state.carID then selected = c break end
+    if c.id == core.state.carID then return c end
   end
-  if not selected then state.carID = nil end
+end
 
-  smallText(I18N.get('car.count', #cars.list))
-  ui.dummy(vec2(0, 4))
+local function drawRow(c, y, w, selected, mine)
+  local pressed = K.row('car_' .. c.id, 0, y, w, ROW_H, selected)
+  local cy = y + ROW_H / 2
+  local preview, isBadge = carFeat.preview(c.id)
+  local from, to = vec2(6, y + 6), vec2(88, y + 52)
+  if isBadge then
+    -- El badge es un logo: entero y con margen.
+    ui.drawImage(preview, from + vec2(18, 2), to - vec2(18, 2), C.white, vec2(0, 0), vec2(1, 1), ui.ImageFit.Fit)
+  else
+    ui.drawImage(preview or NO_PREVIEW, from, to, C.white, vec2(0, 0), vec2(1, 1), ui.ImageFit.Fill or ui.ImageFit.Fit)
+  end
+  local right = w - 12
+  if c.free > 0 then
+    right = K.pill(I18N.get('car.free', c.free, c.total), right, cy, 'green')
+  else
+    right = K.pill(I18N.get('car.full'), right, cy, 'red')
+  end
+  if mine then right = K.pill(I18N.get('car.yours'), right - 8, cy) end
+  K.text(c.name, 100, cy, 15, c.free > 0 and C.text or C.dim, K.SEMIBOLD, right - 110)
+  return pressed
+end
 
-  if styledButton(I18N.get('car.reload'), vec2(-0.1, 28), false) then
+local function drawCars(x, y, w, h)
+  local bottom = y + h
+  local subtitle = #cars.list > 0 and I18N.get(#cars.list == 1 and 'car.count_one' or 'car.count', #cars.list) or nil
+  local top = y
+  y = K.heading(I18N.get('car.title'), subtitle or I18N.get('car.reconnect_note'), x, y, w - 44) + 12
+  if K.buttonRight('car_reload', '', x + w, top + 7, 30, { icon = 'refresh', tooltip = I18N.get('common.reload') }) then
     carFeat.refresh()
   end
 
-  ui.dummy(vec2(0, 6))
+  if cars.status == 'error' then
+    local lower, retry = K.notice('car_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then carFeat.refresh() end
+    return lower
+  elseif #cars.list == 0 then
+    return (K.notice('car_empty', I18N.get(cars.status == 'ok' and 'car.empty' or 'car.loading'), nil, x, y, w))
+  end
 
-  -- Lista con scroll para que no desborde la ventana si hay muchos coches
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  local listHeight = math.max(120, ui.availableSpaceY() - 62)
-  ui.childWindow('cp_car_list', vec2(-0.1, listHeight), false, function()
-    for _, c in ipairs(cars.list) do
-      local buttonPos = ui.getCursor()
-      local label = '          ' .. I18N.get('car.free', c.name, c.free, c.total, c.id)
-      if styledButton(label, vec2(-0.1, 48), state.carID == c.id) then
-        state.carID = c.id
-      end
-      local preview, isBadge = carFeat.preview(c.id)
-      local previewMin = buttonPos + vec2(4, 1)
-      local previewMax = buttonPos + vec2(72, 47)
-      if isBadge then
-        -- El badge es un logo: entero y con margen.
-        ui.drawImage(preview, previewMin + vec2(14, 4), previewMax - vec2(14, 4),
-            rgbm.colors.white, vec2(0, 0), vec2(1, 1), ui.ImageFit.Fit)
-      else
-        ui.drawImage(preview or 'color::30303A', previewMin, previewMax,
-            rgbm.colors.white, vec2(0.18, 0.18), vec2(0.82, 0.82), ui.ImageFit.Fit)
+  local current = ac.getCarID(0)
+  K.list('cp_car_list', x, y, w, bottom - y, #cars.list * (ROW_H + GAP) - GAP, function(width)
+    for n, c in ipairs(cars.list) do
+      if drawRow(c, (n - 1) * (ROW_H + GAP), width, core.state.carID == c.id, c.id == current) then
+        core.state.carID = c.id
       end
     end
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-
-  ui.dummy(vec2(0, 8))
-
-  -- Sin plazas: el aviso va en el propio boton (desactivado) para no anadir lineas
-  -- debajo que hagan aparecer scroll en la pestana.
-  local noSlots = selected ~= nil and selected.free <= 0
-  local canApply = selected ~= nil and not noSlots
-  local applyLabel = noSlots and I18N.get('car.no_slots') or I18N.get('car.apply')
-  if styledButton(applyLabel .. '##car_apply', vec2(-0.1, 38), true, not canApply) then
-    carFeat.changeCar(state.carID)
-  end
+  return bottom
 end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  local view = K.segment('car_view', {
+    { 'car', I18N.get('car.view_car'), 'car' },
+    { 'skin', I18N.get('car.view_skin'), 'palette' },
+  }, core.state.carView, x, y, w, 38)
+  if view then core.state.carView = view end
+  local draw = core.state.carView == 'skin' and skinView.draw or drawCars
+  return draw(x, y + 50, w, h - 50)
+end
+
+function M.hasBar()
+  if core.state.carView == 'skin' then return skinView.hasBar() end
+  return cars.status ~= 'error' and #cars.list > 0
+end
+
+function M.bar(x, cy, w)
+  if core.state.carView == 'skin' then return skinView.bar(x, cy, w) end
+  local selected = selectedCar()
+  local title, note = I18N.get('car.pick'), I18N.get('car.reconnect_note')
+  if selected then
+    title = selected.name
+    if selected.free <= 0 then note = I18N.get('car.no_slots') end
+  end
+  local pressed, left = K.buttonRight('car_apply', I18N.get('car.apply'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not selected or selected.free <= 0 })
+  K.pair(title, note, x, cy, left - x - 12)
+  if pressed then carFeat.changeCar(selected.id) end
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/competition (src/ui/tabs/competition.lua) =====
@@ -5122,951 +5570,1068 @@ __modules['ui/tabs/competition'] = function()
 local comp = import('features/competition')
 local admin = import('features/admin')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local data = comp.data
+local ROW_H = 34
 
-local PHASE_KEYS = {
-  registration = 'comp.phase_registration',
-  qualifying = 'comp.phase_qualifying',
-  bracket = 'comp.phase_bracket',
-  finished = 'comp.phase_finished',
-}
+local PHASES = { registration = 1, qualifying = 2, bracket = 3, finished = 4 }
 
-local function keySection()
-  sectionTitle(I18N.get('comp.key_title'), C.accentHi)
-  smallText(I18N.get('comp.key_hint'))
-  ui.dummy(vec2(0, 4))
-  data.judgeButton:control(vec2(ui.availableSpaceX(), 30))
-  ui.dummy(vec2(0, 2))
-  if data.judgeButton:configured() then
-    smallText(I18N.get('teleport.assigned', tostring(data.judgeButton:boundTo())), C.accentHi)
-  else
-    smallText(I18N.get('teleport.unassigned'))
-  end
+local function drawKey(x, y, w)
+  local controlW = 150
+  K.text(I18N.get('comp.key_title'), x, y + 15, 13, C.dim, nil, w - controlW - 12)
+  K.control(data.judgeButton, x + w - controlW, y, controlW, 30)
 end
 
-local function judgeControls()
+-- Tarjeta con titulo, explicacion y un boton principal. Devuelve la y inferior y si se ha pulsado.
+local function actionCard(id, title, note, label, x, y, w, options, extraHeight)
+  K.card(x, y, w, 64 + (extraHeight or 0))
+  local pressed, left = false, x + w - 2
+  if label then pressed, left = K.buttonRight(id, label, x + w - 14, y + 14, 36, options) end
+  K.pair(title, note, x + 14, y + 32, left - x - 26)
+  return y + 64 + (extraHeight or 0) + 12, pressed
+end
+
+local function judgeControls(x, y, w)
   if not admin.data.isAdmin then
-    smallText(I18N.get('comp.judge_need_admin'), C.accentHi)
-    ui.dummy(vec2(0, 4))
+    y = K.notice('judge_admin', I18N.get('comp.judge_need_admin'), nil, x, y, w) + 12
   end
   local open = data.judgeOpen and not data.judgeMin
-  if styledButton((open and I18N.get('comp.hide_panel') or I18N.get('comp.open_panel')) .. '##judge_panel',
-      vec2(-0.1, 36), true) then
-    data.judgeOpen, data.judgeMin = not open, false
-  end
-  ui.dummy(vec2(0, 2))
-  if comp.phase() ~= 'finished' then
-    local label = data.confirmCancel and I18N.get('comp.confirm_cancel') or I18N.get('comp.cancel')
-    if styledButton(label .. '##comp_cancel', vec2(-0.1, 30), data.confirmCancel, comp.busy()) then comp.cancel() end
-  end
+  local lower, pressed = actionCard('judge_panel', I18N.get('comp.you_judge'), I18N.get('comp.you_judge_note'),
+      I18N.get(open and 'comp.hide_panel' or 'comp.open_panel'), x, y, w, { kind = open and 'default' or 'primary' }, 40)
+  drawKey(x + 14, y + 62, w - 28)
+  if pressed then data.judgeOpen, data.judgeMin = not open, false end
+  return lower
 end
 
-local function playerControls()
-  local phase = comp.phase()
-  local me = comp.myEntrant()
-  if phase == 'registration' then
+local function playerControls(x, y, w)
+  local phase, me = comp.phase(), comp.myEntrant()
+  local pressed
+  if phase == 'registration' and me then
+    y, pressed = actionCard('comp_leave', I18N.get('comp.you_joined'), I18N.get('comp.you_joined_note'),
+        I18N.get('comp.leave'), x, y, w, { kind = 'danger', disabled = comp.busy() })
+    if pressed then comp.decline() end
+  elseif phase == 'registration' then
+    y, pressed = actionCard('comp_join', I18N.get('comp.invite_title'), I18N.get(comp.declinedByMe() and 'comp.you_declined' or 'comp.registration_open'),
+        I18N.get('comp.join'), x, y, w, { kind = 'primary', disabled = comp.busy() })
+    if pressed then comp.join() end
+  else
+    local title, note = I18N.get('comp.spectator'), I18N.get('comp.spectator_note')
     if me then
-      smallText(I18N.get('comp.you_joined'), C.accentHi)
-      ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.leave') .. '##comp_leave', vec2(-0.1, 32), false, comp.busy()) then comp.decline() end
-    else
-      if comp.declinedByMe() then smallText(I18N.get('comp.you_declined')) end
-      ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.join') .. '##comp_join', vec2(-0.1, 36), true, comp.busy()) then comp.join() end
+      title, note = I18N.get('comp.your_rank', me.rank), I18N.get('comp.your_best', comp.formatScore(me.best))
     end
-  elseif me then
-    smallText(I18N.get('comp.your_rank', me.rank, comp.formatScore(me.best)), C.accentHi)
-  elseif phase ~= 'finished' then
-    smallText(I18N.get('comp.spectator'))
+    y, pressed = actionCard('comp_view', title, note, I18N.get(data.viewerOpen and 'comp.hide_view' or 'comp.open_view'), x, y, w,
+        { kind = data.viewerOpen and 'default' or 'primary' })
+    if pressed then data.viewerOpen = not data.viewerOpen end
   end
-
   -- Admin sin juez conectado: puede quedarse con la competicion para que no se pierda.
   if admin.data.isAdmin and not comp.judgeOnline() and not me and phase ~= 'finished' then
-    ui.dummy(vec2(0, 4))
-    smallText(I18N.get('comp.judge_offline'), C.accentHi)
-    if styledButton(I18N.get('comp.take_over') .. '##comp_take', vec2(-0.1, 32), true, comp.busy()) then comp.takeOver() end
+    y, pressed = actionCard('comp_take', I18N.get('comp.judge_offline'), nil, I18N.get('comp.take_over'), x, y, w,
+        { kind = 'primary', disabled = comp.busy() })
+    if pressed then comp.takeOver() end
   end
-
-  if phase ~= 'registration' then
-    ui.dummy(vec2(0, 4))
-    local label = data.viewerOpen and I18N.get('comp.hide_view') or I18N.get('comp.open_view')
-    if styledButton(label .. '##comp_view', vec2(-0.1, 32), false) then data.viewerOpen = not data.viewerOpen end
-  end
+  return y
 end
 
--- Lista compacta de la clasificacion (o de los inscritos) dentro de la pestana.
-local function standings()
+-- Inscritos o clasificacion, con la mejor pasada destacada.
+local function standings(x, y, w, bottom)
   local s = data.state
   local list = s.entrants or {}
-  sectionTitle(s.phase == 'registration' and I18N.get('comp.registered', #list) or I18N.get('comp.standings'), C.accentHi)
-  if #list == 0 then
-    smallText(I18N.get('comp.no_entrants'))
-    return
+  if #list == 0 then return (K.notice('comp_empty', I18N.get('comp.no_entrants'), nil, x, y, w)) end
+  local registration = s.phase == 'registration'
+  local function columns(width) return width - 210, width - 125, width - 40 end
+  local run1, run2, best = columns(#list * ROW_H > bottom - y - 28 and w - 12 or w)
+  K.text('#', x + 8, y + 14, 13, C.dim, K.SEMIBOLD)
+  K.text(I18N.get('comp.col_driver'), x + 40, y + 14, 13, C.dim, K.SEMIBOLD)
+  if not registration then
+    K.textCenter(I18N.get('comp.col_run', 1), x + run1, y + 14, 13, C.dim, K.SEMIBOLD)
+    K.textCenter(I18N.get('comp.col_run', 2), x + run2, y + 14, 13, C.dim, K.SEMIBOLD)
+    K.textCenter(I18N.get('comp.col_best'), x + best, y + 14, 13, C.dim, K.SEMIBOLD)
   end
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.childWindow('cp_comp_tab_list', vec2(-0.1, math.max(64, ui.availableSpaceY() - 8)), false, function()
-    local width = ui.availableSpaceX()
+  y = y + 28
+  local listHeight = math.max(ROW_H * 3, bottom - y)
+  K.list('cp_comp_tab_list', x, y, w, listHeight, #list * ROW_H, function(width)
     for n, e in ipairs(list) do
-      local y = (n - 1) * 26 + 4
-      if comp.isMe(e.id) then ui.drawRectFilled(vec2(0, y), vec2(width, y + 24), C.surface, 6) end
-      ui.setCursor(vec2(8, y + 4))
-      if s.phase == 'registration' then
-        ui.textColored(e.name, C.text)
-      else
-        ui.textColored(string.format('%2d.  %s', e.rank, e.name), C.text)
-        local scores = string.format('%s  /  %s', comp.formatScore(e.q1), comp.formatScore(e.q2))
-        ui.setCursor(vec2(width - T.textWidth(scores) - 10, y + 4))
-        ui.textColored(scores, C.dim)
+      local rowY = (n - 1) * ROW_H
+      local cy = rowY + ROW_H / 2
+      if comp.isMe(e.id) then K.rect(0, rowY, width, ROW_H, C.accentSoft, 6) end
+      K.line(0, rowY, width, rowY)
+      K.text(tostring(registration and n or e.rank), 8, cy, 15, C.dim)
+      K.text(e.name, 40, cy, 15, e.sessionId < 0 and C.dim or C.text, nil, (registration and width or run1 - 40) - 50)
+      if not registration then
+        K.textCenter(comp.formatScore(e.q1), run1, cy, 15, C.dim)
+        K.textCenter(comp.formatScore(e.q2), run2, cy, 15, C.dim)
+        K.textCenter(comp.formatScore(e.best), best, cy, 15, C.text, K.BOLD)
       end
     end
-    ui.setCursor(vec2(0, #list * 26 + 8))
-    ui.dummy(vec2(1, 1))
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
+  return y + listHeight
 end
 
-return function()
-  sectionTitle(I18N.get('tab.competition'), C.accentHi)
+local M = {}
 
-  if data.stateError and not data.state then
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then comp.retry() end
-    return
-  end
+function M.draw(x, y, w, h)
+  local bottom = y + h
+  local subtitle = comp.exists() and I18N.get('comp.judge', comp.judgeName()) or nil
+  y = K.heading(I18N.get('comp.heading'), subtitle, x, y, w) + 12
+
   if not data.state then
-    smallText(I18N.get('common.loading'))
-    return
+    if not data.stateError then return (K.notice('comp_loading', I18N.get('common.loading'), nil, x, y, w)) end
+    local lower, retry = K.notice('comp_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then comp.retry() end
+    return lower
   end
 
   if not comp.exists() then
-    smallText(I18N.get('comp.none'))
-    if admin.data.isAdmin then
-      ui.dummy(vec2(0, 4))
-      smallText(I18N.get('comp.create_hint'))
-      ui.dummy(vec2(0, 4))
-      if styledButton(I18N.get('comp.create') .. '##comp_create', vec2(-0.1, 38), true, comp.busy()) then comp.create() end
-      keySection()
+    if not admin.data.isAdmin then return (K.notice('comp_none', I18N.get('comp.none'), nil, x, y, w)) end
+    local noteHeight = K.wrapHeight(I18N.get('comp.create_hint'), w - 28, 15)
+    K.card(x, y, w, noteHeight + 130)
+    K.text(I18N.get('comp.none'), x + 14, y + 24, 15, C.text, K.SEMIBOLD, w - 28)
+    K.wrap(I18N.get('comp.create_hint'), x + 14, y + 42, w - 28, 15, C.dim)
+    if K.button('comp_create', I18N.get('comp.create'), x + 14, y + noteHeight + 60, w - 28, 46, { kind = 'primary', disabled = comp.busy() }) then
+      comp.create()
     end
-    return
+    y = y + noteHeight + 142
+    K.card(x, y, w, 58)
+    drawKey(x + 14, y + 14, w - 28)
+    return y + 58
   end
 
-  smallText(I18N.get('comp.status', I18N.get(PHASE_KEYS[comp.phase()] or 'comp.phase_none'), comp.judgeName()), C.text)
-  ui.dummy(vec2(0, 4))
-  if comp.isJudge() then
-    judgeControls()
-    keySection()
-  else
-    playerControls()
-  end
-  standings()
+  K.steps(comp.phaseNames(), PHASES[comp.phase()] or 0, x, y, w)
+  y = y + 39
+  y = (comp.isJudge() and judgeControls or playerControls)(x, y, w)
+  return standings(x, y, w, bottom)
 end
+
+function M.hasBar()
+  return comp.exists() and comp.isJudge() and comp.phase() ~= 'finished'
+end
+
+function M.bar(x, cy, w)
+  local count = #(data.state.entrants or {})
+  local left = x + w
+  local pressed
+  pressed, left = K.buttonRight('comp_cancel', I18N.get(data.confirmCancel and 'comp.confirm_cancel' or 'comp.cancel'), x + w, cy - 18, 36,
+      { kind = data.confirmCancel and 'primary' or 'danger', disabled = comp.busy() })
+  if data.confirmCancel then
+    local keep
+    keep, left = K.buttonRight('comp_keep', I18N.get('comp.keep'), left - 10, cy - 18, 36)
+    if keep then data.confirmCancel = false end
+  end
+  K.text(I18N.get(count == 1 and 'comp.registered_one' or 'comp.registered', count), x, cy, 13, C.dim, nil, left - x - 12)
+  if pressed then comp.cancel() end
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/ghost (src/ui/tabs/ghost.lua) =====
 __modules['ui/tabs/ghost'] = function()
--- Pestana: fantasma (grabar una pasada, cargarla o quitarla y gestionar las guardadas).
+-- Pestana: fantasma (grabar una vuelta, ponerla en pista y gestionar las guardadas).
 local ghost = import('features/ghost')
+local car = import('features/car')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local data = ghost.data
+local ROW_H, GAP = 40, 4
 
-return function()
-  sectionTitle(I18N.get('tab.ghost'), C.accentHi)
+local function failed() return data.statusError ~= nil or data.listState == 'error' end
+local function activeGhost() return data.status and data.status.ghost or nil end
 
-  if data.statusError or data.listState == 'error' then
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then ghost.retry() end
-    return
+local function selectedLap()
+  for _, g in ipairs(data.list) do
+    if g.id == data.selected then return g end
   end
+end
 
-  -- Grabacion
-  sectionTitle(I18N.get('ghost.record_title'), C.accentHi)
+local function describe(g) return car.displayName(g.car) .. ', ' .. ghost.durationText(g.durationMs) end
+
+-- Grabar, parar o decidir que hacer con la vuelta recien grabada.
+local function drawRecorder(x, y, w)
+  local controlW = 150
+  local inner, right = x + 14, x + w - 14
   if data.pending then
     -- Misma decision que la ventana de confirmacion (por si la cierra otro admin o se perdio el aviso)
-    smallText(I18N.get('ghost.pending', ghost.formatTime(data.pending.seconds)), C.accentHi)
-    ui.dummy(vec2(0, 4))
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('ghost.confirm_save') .. '##tab_save', vec2(w, 36), true) then ghost.savePending() end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('ghost.confirm_discard') .. '##tab_discard', vec2(w, 36), false) then ghost.discardPending() end
+    K.card(x, y, w, 60, C.accentSoft)
+    local discard, left = K.buttonRight('ghost_discard', I18N.get('ghost.confirm_discard'), right, y + 12, 36)
+    local save, saveLeft = K.buttonRight('ghost_save', I18N.get('ghost.confirm_save'), left - 8, y + 12, 36, { kind = 'primary' })
+    K.pair(I18N.get('ghost.pending', ghost.formatTime(data.pending.seconds)), nil, inner, y + 30, saveLeft - inner - 12)
+    if save then ghost.savePending() elseif discard then ghost.discardPending() end
+    return 60
   elseif data.recording then
-    smallText(I18N.get('ghost.recording', ghost.formatTime(ghost.recSeconds())), C.accentHi)
-    ui.dummy(vec2(0, 4))
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('ghost.stop'), vec2(w, 36), true) then ghost.stopRecording() end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('ghost.cancel'), vec2(w, 36), false) then ghost.cancelRecording() end
-  else
-    smallText(I18N.get('ghost.record_hint'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('ghost.start'), vec2(-0.1, 36), true) then ghost.startRecording() end
+    K.card(x, y, w, 60, C.accentSoft)
+    local cancel, left = K.buttonRight('ghost_cancel', I18N.get('common.cancel'), right, y + 12, 36)
+    local stop, stopLeft = K.buttonRight('ghost_stop', I18N.get('ghost.stop'), left - 8, y + 12, 36, { kind = 'primary' })
+    K.icon('dot', inner + 8, y + 30, 16, C.accentHi)
+    K.text(I18N.get('ghost.recording', ghost.formatTime(ghost.recSeconds())), inner + 26, y + 30, 15, C.text, K.SEMIBOLD, stopLeft - inner - 38)
+    if stop then ghost.stopRecording() elseif cancel then ghost.cancelRecording() end
+    return 60
   end
-
-  -- Tecla para grabar/parar con el menu cerrado
-  sectionTitle(I18N.get('ghost.button_title'), C.accentHi)
-  smallText(I18N.get('ghost.button_hint'))
-  ui.dummy(vec2(0, 4))
-  data.recButton:control(vec2(ui.availableSpaceX(), 30))
-  ui.dummy(vec2(0, 2))
-  if data.recButton:configured() then
-    smallText(I18N.get('teleport.assigned', tostring(data.recButton:boundTo())), C.accentHi)
-  else
-    smallText(I18N.get('teleport.unassigned'))
-  end
-
-  -- Pasada cargada
-  sectionTitle(I18N.get('ghost.active_title'), C.accentHi)
-  local active = data.status and data.status.ghost
-  if active then
-    smallText(I18N.get('ghost.active', active.author, active.car, ghost.durationText(active.durationMs)))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('ghost.unload'), vec2(-0.1, 32), false) then ghost.unload() end
-  else
-    smallText(I18N.get('ghost.none'))
-  end
-
-  -- Pasadas guardadas en este circuito
-  sectionTitle(I18N.get('ghost.saved_title'), C.accentHi)
-  if data.listState == 'loading' and #data.list == 0 then
-    smallText(I18N.get('common.loading'))
-  elseif #data.list == 0 then
-    smallText(I18N.get('ghost.empty'))
-  else
-    local loadedId = active and active.id or nil
-    ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-    ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    -- Ocupa el hueco que queda (como skins/coches), reservando sitio para los botones
-    -- de cargar/borrar y recargar de debajo, asi la pestana no necesita scroll general.
-    local listHeight = math.max(64, ui.availableSpaceY() - 100)
-    ui.childWindow('cp_ghost_list', vec2(-0.1, listHeight), false, function()
-      for _, g in ipairs(data.list) do
-        local label = string.format('%s  ·  %s  ·  %s', g.author, g.car, ghost.durationText(g.durationMs))
-        if g.id == loadedId then label = label .. '  (' .. I18N.get('ghost.loaded') .. ')' end
-        if styledButton(label .. '##ghost_' .. g.id, vec2(-0.1, 30), data.selected == g.id) then
-          data.selected = g.id
-          data.confirmDelete = nil
-        end
-      end
-    end)
-    ui.popStyleVar(1)
-    ui.popStyleColor(1)
-
-    local selected
-    for _, g in ipairs(data.list) do
-      if g.id == data.selected then selected = g end
-    end
-
-    ui.dummy(vec2(0, 6))
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('ghost.load'), vec2(w, 34), true,
-        selected == nil or selected.id == loadedId) then
-      ghost.load(selected.id)
-    end
-    ui.sameLine(0, 6)
-    local confirming = selected ~= nil and data.confirmDelete == selected.id
-    local deleteLabel = confirming and I18N.get('ghost.confirm_delete') or I18N.get('ghost.delete')
-    if styledButton(deleteLabel .. '##ghost_delete', vec2(w, 34), confirming, selected == nil) then
-      ghost.delete(selected.id)
-    end
-  end
-
-  ui.dummy(vec2(0, 6))
-  if styledButton(I18N.get('ghost.reload'), vec2(-0.1, 26), false) then ghost.refreshList() end
+  K.card(x, y, w, 60)
+  local label = I18N.get('ghost.start')
+  local width = K.buttonWidth(label, 36, 'dot')
+  if K.button('ghost_start', label, inner, y + 12, width, 36, { kind = 'primary', icon = 'dot' }) then ghost.startRecording() end
+  K.control(data.recButton, right - controlW, y + 15, controlW, 30)
+  K.textRight(I18N.get('ghost.also_key'), right - controlW - 10, y + 30, 13, C.dim)
+  return 60
 end
+
+local function drawActive(x, y, w)
+  local active = activeGhost()
+  if not active then
+    K.card(x, y, w, 44)
+    K.text(I18N.get('ghost.none'), x + 14, y + 22, 13, C.dim, nil, w - 28)
+    return 44
+  end
+  K.card(x, y, w, 64, C.greenSoft)
+  K.icon('ghost', x + 22, y + 32, 16)
+  local pressed, left = K.buttonRight('ghost_unload', I18N.get('ghost.unload'), x + w - 14, y + 17, 30)
+  K.pair(I18N.get('ghost.active', describe(active)), I18N.get('ghost.recorded_by', active.author), x + 40, y + 32, left - x - 52)
+  if pressed then ghost.unload() end
+  return 64
+end
+
+local function drawRow(g, y, w, loaded)
+  local cy = y + ROW_H / 2
+  if K.row('ghost_' .. g.id, 0, y, w, ROW_H, data.selected == g.id) then
+    data.selected = g.id
+    data.confirmDelete = nil
+  end
+  local right = w - 12
+  if loaded then right = K.pill(I18N.get('ghost.loaded'), right, cy, 'green') - 12 end
+  right = right - K.textRight(ghost.durationText(g.durationMs), right, cy, 15, C.text, K.BOLD) - 14
+  right = right - K.textRight(g.author, right, cy, 15, C.dim, nil, 130) - 14
+  K.text(car.displayName(g.car), 12, cy, 15, C.text, K.SEMIBOLD, right - 12)
+end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  local bottom = y + h
+  y = K.heading(I18N.get('tab.ghost'), I18N.get('ghost.hint'), x, y, w) + 12
+  if failed() then
+    local lower, retry = K.notice('ghost_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then ghost.retry() end
+    return lower
+  end
+  if car.data.status == 'idle' then car.refresh() end -- para poner nombre a los coches de las vueltas
+  y = y + drawRecorder(x, y, w) + 12
+  y = y + drawActive(x, y, w) + 12
+
+  K.text(I18N.get('ghost.saved_title'), x, y + 15, 15, C.text, K.SEMIBOLD, w - 44)
+  if K.buttonRight('ghost_reload', '', x + w, y, 30, { icon = 'refresh', tooltip = I18N.get('common.reload') }) then
+    ghost.refreshList()
+  end
+  y = y + 42
+
+  if #data.list == 0 then
+    return (K.notice('ghost_empty', I18N.get(data.listState == 'loading' and 'common.loading' or 'ghost.empty'), nil, x, y, w))
+  end
+  local active = activeGhost()
+  local listHeight = math.max(ROW_H * 3, bottom - y)
+  K.list('cp_ghost_list', x, y, w, listHeight, #data.list * (ROW_H + GAP) - GAP, function(width)
+    for n, g in ipairs(data.list) do
+      drawRow(g, (n - 1) * (ROW_H + GAP), width, active ~= nil and active.id == g.id)
+    end
+  end)
+  return y + listHeight
+end
+
+function M.hasBar() return not failed() and #data.list > 0 end
+
+function M.bar(x, cy, w)
+  local selected = selectedLap()
+  local active = activeGhost()
+  local loaded = selected ~= nil and active ~= nil and selected.id == active.id
+  local race, left = K.buttonRight('ghost_load', I18N.get('ghost.load'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not selected or loaded })
+  -- Borrar pide un segundo clic.
+  local confirming = selected ~= nil and data.confirmDelete == selected.id
+  local delete, deleteLeft = K.buttonRight('ghost_delete', I18N.get(confirming and 'ghost.confirm_delete' or 'ghost.delete'), left - 10, cy - 18, 36,
+      { kind = confirming and 'primary' or 'danger', icon = 'trash', disabled = not selected })
+  if selected then
+    K.pair(describe(selected), I18N.get(loaded and 'ghost.is_active' or (active and 'ghost.replaces' or 'ghost.appears')), x, cy, deleteLeft - x - 12)
+  else
+    K.pair(I18N.get('ghost.pick'), nil, x, cy, deleteLeft - x - 12)
+  end
+  if race then ghost.load(selected.id) elseif delete then ghost.delete(selected.id) end
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/layouts (src/ui/tabs/layouts.lua) =====
 __modules['ui/tabs/layouts'] = function()
--- Pestana: layouts de DriftZonesEditor publicados por el servidor.
+-- Pestana: layouts de DriftZonesEditor publicados por el servidor para el circuito actual.
 local layoutsFeature = import('features/layouts')
 local mapvote = import('features/mapvote')
-local core = import('core')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
+
 local state = layoutsFeature.data
+local ROW_H, GAP, HELP_H = 40, 4, 150
 
-return function()
-  local current = mapvote.data.status and mapvote.data.status.current
-  if current then
-    sectionTitle(I18N.get('layouts.title', current.name or current.track), C.accentHi)
-  else
-    sectionTitle(I18N.get('tab.layouts'), C.accentHi)
-    smallText(I18N.get('layouts.track_unavailable'))
-    return
-  end
+local function currentTrack()
+  return mapvote.data.status and mapvote.data.status.current
+end
 
-  smallText(I18N.get('layouts.browser_hint'))
-  local downloadDirectory = layoutsFeature.suggestedDownloadDirectory()
-  smallText(I18N.get('layouts.browser_path', downloadDirectory), C.accentHi)
-
-  if state.status == 'loading' then
-    smallText(I18N.get('layouts.loading'))
-    return
-  elseif state.status == 'error' then
-    smallText(I18N.get('layouts.load_error_short'))
-  elseif state.status == 'ok' and #state.layouts == 0 then
-    smallText(I18N.get('layouts.empty'))
-  end
-
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  local listHeight = math.max(120, ui.availableSpaceY() - 140)
-  ui.childWindow('cp_layout_list', vec2(-0.1, listHeight), false, function()
+-- Nombre legible de cada archivo: sin extension, sin el principio que comparten todos (suele ser el
+-- circuito) y con espacios en vez de guiones bajos.
+local names, namesSource = {}, nil
+local function displayName(fileName)
+  if namesSource ~= state.layouts then
+    names, namesSource = {}, state.layouts
+    local prefix
     for _, layout in ipairs(state.layouts) do
-      if styledButton(layout.name .. '##layout_' .. layout.name,
-          vec2(-0.1, 32), state.selected == layout.name) then
-        state.selected = layout.name
+      local base = layout.name:gsub('%.[lL][uU][aA]$', '')
+      if not prefix then
+        prefix = base
+      else
+        local n = 0
+        while n < #prefix and prefix:byte(n + 1) == base:byte(n + 1) do n = n + 1 end
+        prefix = prefix:sub(1, n)
       end
     end
-  end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
+    prefix = #state.layouts > 1 and prefix:match('^(.*[_%-%s])') or ''
+    for _, layout in ipairs(state.layouts) do
+      local base = layout.name:gsub('%.[lL][uU][aA]$', '')
+      local short = base:sub(#prefix + 1):gsub('_', ' ')
+      if short == '' then short = base end
+      names[layout.name] = short:sub(1, 1):upper() .. short:sub(2)
+    end
+  end
+  return names[fileName] or fileName
+end
 
-  ui.dummy(vec2(0, 8))
-  if styledButton(I18N.get('layouts.download'),
-      vec2(-0.1, 38), true, not state.selected) then
-    layoutsFeature.download(state.selected)
+local function drawHelp(x, y, w)
+  K.card(x, y, w, HELP_H)
+  K.text(I18N.get('layouts.how'), x + 14, y + 22, 15, C.text, K.SEMIBOLD)
+  for n = 1, 2 do
+    local cy = y + 22 + n * 34
+    K.key(tostring(n), x + 14, cy, 26)
+    K.text(I18N.get('layouts.step_' .. n), x + 50, cy, 15, C.text, nil, w - 64)
+  end
+  K.rect(x + 14, y + 110, w - 28, 28, C.field, 8)
+  K.text(layoutsFeature.suggestedDownloadDirectory(), x + 24, y + 124, 13, C.text, nil, w - 48)
+end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  local current = currentTrack()
+  local bottom, top = y + h, y
+  if not current then
+    y = K.heading(I18N.get('tab.layouts'), nil, x, y, w) + 12
+    local lower, retry = K.notice('layouts_retry', I18N.get('layouts.track_unavailable'), I18N.get('common.retry'), x, y, w)
+    if retry then mapvote.retry() end
+    return lower
   end
 
-  ui.dummy(vec2(0, 6))
-  if styledButton(I18N.get('layouts.reload'), vec2(-0.1, 26), false) then
+  y = K.heading(I18N.get('layouts.title', mapvote.cleanName(current.name or current.track)), I18N.get('layouts.hint'), x, y, w - 44) + 12
+  if K.buttonRight('layouts_reload', '', x + w, top + 7, 30, { icon = 'refresh', tooltip = I18N.get('common.reload') }) then
     layoutsFeature.refresh(current.track)
   end
+
+  if state.status == 'error' then
+    local lower, retry = K.notice('layouts_error', I18N.get('layouts.load_error_short'), I18N.get('common.retry'), x, y, w)
+    if retry then layoutsFeature.refresh(current.track) end
+    return lower
+  elseif #state.layouts == 0 then
+    return (K.notice('layouts_empty', I18N.get(state.status == 'ok' and 'layouts.empty' or 'layouts.loading'), nil, x, y, w))
+  end
+
+  local contentHeight = #state.layouts * (ROW_H + GAP) - GAP
+  local listHeight = math.max(120, math.min(contentHeight, bottom - y - HELP_H - 12))
+  listHeight = math.min(listHeight, contentHeight)
+  K.list('cp_layout_list', x, y, w, listHeight, contentHeight, function(width)
+    for n, layout in ipairs(state.layouts) do
+      local rowY = (n - 1) * (ROW_H + GAP)
+      local selected = state.selected == layout.name
+      if K.row('layout_' .. layout.name, 0, rowY, width, ROW_H, selected) then state.selected = layout.name end
+      K.icon('file', 20, rowY + ROW_H / 2, 16)
+      if selected then K.icon('check', width - 20, rowY + ROW_H / 2, 16) end
+      K.text(displayName(layout.name), 40, rowY + ROW_H / 2, 15, C.text, K.SEMIBOLD, width - 80)
+    end
+  end)
+  y = y + listHeight + 12
+  drawHelp(x, y, w)
+  return y + HELP_H
 end
+
+function M.hasBar() return currentTrack() ~= nil and #state.layouts > 0 end
+
+function M.bar(x, cy, w)
+  local selected = state.selected
+  local pressed, left = K.buttonRight('layouts_download', I18N.get('layouts.download'), x + w, cy - 18, 36,
+      { kind = 'primary', icon = 'download', disabled = not selected })
+  K.pair(selected and displayName(selected) or I18N.get('layouts.pick'), selected or I18N.get('layouts.pick_note'), x, cy, left - x - 12)
+  if pressed then layoutsFeature.download(selected) end
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/settings (src/ui/tabs/settings.lua) =====
 __modules['ui/tabs/settings'] = function()
--- Pestana: ajustes del propio menu (acento, texto, transparencia, posicion).
-local core   = import('core')
-local T      = import('ui/theme')
-local I18N   = import('i18n')
-local C      = T.C
+-- Pestana: ajustes del propio menu (idioma, tecla, acento, opacidad y posicion).
+local core = import('core')
+local CONFIG = import('config')
+local T = import('ui/theme')
+local K = import('ui/kit')
+local I18N = import('i18n')
+local C = T.C
 
-local function styledSlider(id, value, min, max, fmt)
-  ui.pushStyleColor(ui.StyleColor.FrameBg,          C.surface)
-  ui.pushStyleColor(ui.StyleColor.SliderGrab,        C.accent)
-  ui.pushStyleColor(ui.StyleColor.SliderGrabActive,  C.accentHi)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 9)
-  ui.setNextItemWidth(ui.availableSpaceX())
-  local v = ui.slider(id, value, min, max, fmt)
-  ui.popStyleVar(1)
-  ui.popStyleColor(3)
-  return v
-end
+local LANGUAGES = { { 'es', 'Español' }, { 'en', 'English' } }
+local PLACES = { 0, 0.5, 1 }
 
--- Boton-muestra: fondo = color del preset, texto siempre blanco para legibilidad.
-local WHITE = rgbm(1, 1, 1, 1)
-local function swatchBtn(id, label, col, colHi, selected, w, h)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 9)
-  ui.pushStyleColor(ui.StyleColor.Button,        col)
-  ui.pushStyleColor(ui.StyleColor.ButtonHovered, colHi)
-  ui.pushStyleColor(ui.StyleColor.ButtonActive,  colHi)
-  ui.pushStyleColor(ui.StyleColor.Text,          WHITE)
-  local tag = (selected and '> ' or '') .. label .. '##' .. id
-  local pressed = ui.button(tag, vec2(w, h))
-  ui.popStyleColor(4)
-  ui.popStyleVar(1)
-  return pressed
-end
+local savePending = false -- la opacidad se guarda al soltar el deslizador, no en cada fotograma
 
-return function()
+local function general(x, y, w)
   local s = core.state.settings
+  local waiting = core.state.awaitingToggleKey
+  local height = 45 * 2 + 44 + 8 + (waiting and 26 or 0)
+  K.card(x, y, w, height)
+  local inner, right = x + 14, x + w - 14
+  y = y + 4
 
-  T.sectionTitle(I18N.get('settings.general'))
-  T.smallText(I18N.get('settings.language'), C.accentHi)
-  local languageWidth = (ui.availableSpaceX() - 6) / 2
-  if T.styledButton('English', vec2(languageWidth, 32), s.language == 'en') then
-    s.language = 'en'
+  local cy = K.setting(I18N.get('settings.language'), inner, y, w - 28, 44)
+  local language = K.segment('language', LANGUAGES, s.language, right - K.segmentWidth(LANGUAGES, 32), cy - 16, nil, 32)
+  if language then
+    s.language = language
     core.persistSettings()
   end
-  ui.sameLine(0, 6)
-  if T.styledButton('Español', vec2(languageWidth, 32), s.language == 'es') then
-    s.language = 'es'
-    core.persistSettings()
-  end
+  y = y + 45
 
-  ui.dummy(vec2(0, 6))
-  T.smallText(I18N.get('settings.toggle_key'), C.accentHi)
-  if T.styledButton(I18N.get('settings.toggle_key_change',
-      s.toggleKeyName), vec2(-0.1, 32), core.state.awaitingToggleKey) then
-    core.state.awaitingToggleKey = true
+  cy = K.setting(I18N.get('settings.toggle_key'), inner, y, w - 28, 44, waiting)
+  local pressed, left = K.buttonRight('toggle_key', I18N.get(waiting and 'common.cancel' or 'common.change'), right, cy - 15, 30)
+  if pressed then core.state.awaitingToggleKey = not waiting end
+  K.key(s.toggleKeyName, left - 10 - K.keyWidth(s.toggleKeyName, 26), cy)
+  if waiting then
+    K.text(I18N.get('settings.toggle_key_prompt'), inner, y + 50, 13, C.accentHi, nil, w - 28)
+    y = y + 26
+    K.line(inner, y + 44, inner + w - 28, y + 44)
   end
-  if core.state.awaitingToggleKey then
-    T.smallText(I18N.get('settings.toggle_key_prompt'))
-    if T.styledButton(I18N.get('settings.toggle_key_cancel'),
-        vec2(-0.1, 28), false) then
-      core.state.awaitingToggleKey = false
-    end
-  end
+  y = y + 45
 
-  ui.dummy(vec2(0, 4))
-  ui.pushStyleColor(ui.StyleColor.FrameBg,        C.surface)
-  ui.pushStyleColor(ui.StyleColor.FrameBgHovered, C.surfaceHi)
-  ui.pushStyleColor(ui.StyleColor.CheckMark,      C.accentHi)
-  ui.pushStyleColor(ui.StyleColor.Text,           C.text)
-  if ui.checkbox(I18N.get('settings.close_gas'), s.closeOnGas) then
+  cy = K.setting(I18N.get('settings.close_gas'), inner, y, w - 28, 44, true)
+  if K.toggle('close_gas', s.closeOnGas, right, cy) then
     s.closeOnGas = not s.closeOnGas
     core.persistSettings()
   end
-  ui.popStyleColor(4)
+  return height
+end
 
-  T.sectionTitle(I18N.get('settings.appearance'))
-  -- ── Color de acento ──────────────────────────────────────────────────────
-  T.smallText(I18N.get('settings.accent'), C.accentHi)
-  T.smallText(I18N.get('settings.accent_hint'))
-  ui.dummy(vec2(0, 4))
-  local n  = #T.ACCENTS
-  local aw = (ui.availableSpaceX() - (n - 1) * 5) / n
+local function appearance(x, y, w)
+  local s = core.state.settings
+  local height = 45 * 2 + 108 + 8
+  K.card(x, y, w, height)
+  local inner, right = x + 14, x + w - 14
+  y = y + 4
+
+  local cy = K.setting(I18N.get('settings.accent'), inner, y, w - 28, 44)
   for i, a in ipairs(T.ACCENTS) do
-    if i > 1 then ui.sameLine(0, 5) end
-    if swatchBtn('ac'..i, I18N.get(a.name), a.c, a.hi, s.accentIndex == i, aw, 32) then
+    local cx = right - 15 - (#T.ACCENTS - i) * 38
+    if K.hit('accent_' .. i, cx - 17, cy - 17, 34, 34) then
       s.accentIndex = i
       T.applyAccent(i)
       core.persistSettings()
     end
+    if ui.itemHovered() then ui.setTooltip(I18N.get(a.name)) end
+    ui.drawCircleFilled(vec2(cx, cy), 13, a.c, 32)
+    if s.accentIndex == i then ui.drawCircle(vec2(cx, cy), 16, C.white, 32, 2) end
   end
+  y = y + 45
 
-  -- ── Transparencia del fondo ──────────────────────────────────────────────
-  T.smallText(I18N.get('settings.transparency'), C.accentHi)
-  local alpha = styledSlider('##bgalpha', s.bgAlpha, T.MIN_BG_ALPHA, 1.0, I18N.get('settings.opacity'))
-  if alpha ~= s.bgAlpha then
-    s.bgAlpha = alpha
+  cy = K.setting(I18N.get('settings.opacity'), inner, y, w - 28, 44)
+  local alpha, moving = K.slider('bg_alpha', s.bgAlpha, T.MIN_BG_ALPHA, 1, right - 244, cy, 190)
+  K.textRight(string.format('%.0f %%', alpha * 100), right, cy, 15, C.text)
+  if moving then
+    s.bgAlpha, savePending = alpha, true
     T.applyBgAlpha(alpha)
+  elseif savePending then
+    savePending = false
     core.persistSettings()
   end
+  y = y + 45
 
-  -- ── Posicion en pantalla (en % de la pantalla, valido para cualquier resolucion) ──
-  T.smallText(I18N.get('settings.position'), C.accentHi)
-  T.smallText(I18N.get('settings.position_hint'))
-  ui.dummy(vec2(0, 4))
-  local newX = styledSlider('##posx', s.posX * 100, 0, 100, 'X: %.0f%%')
-  local newY = styledSlider('##posy', s.posY * 100, 0, 100, 'Y: %.0f%%')
-  local positionChanged = false
-  if newX ~= s.posX * 100 then
-    s.posX = newX / 100
-    positionChanged = true
+  -- Posicion: esquinas, bordes y centro. Al arrastrar el menu puede no coincidir con ninguna.
+  local cellW, cellH, gap = 38, 24, 4
+  local gridX, gridY = right - cellW * 3 - gap * 2, y + 14
+  K.text(I18N.get('settings.position'), inner, y + 44, 15, C.text, nil, gridX - inner - 12)
+  K.text(I18N.get('settings.position_hint'), inner, y + 64, 13, C.dim, nil, gridX - inner - 12)
+  for row, py in ipairs(PLACES) do
+    for column, px in ipairs(PLACES) do
+      local cellX, cellY = gridX + (column - 1) * (cellW + gap), gridY + (row - 1) * (cellH + gap)
+      local pressed, hovered = K.hit('place_' .. row .. column, cellX, cellY, cellW, cellH)
+      local here = math.abs(s.posX - px) < 0.02 and math.abs(s.posY - py) < 0.02
+      K.rect(cellX, cellY, cellW, cellH, here and C.accent or (hovered and C.buttonHi or C.segment), 5)
+      if pressed then
+        s.posX, s.posY = px, py
+        core.persistSettings()
+      end
+    end
   end
-  if newY ~= s.posY * 100 then
-    s.posY = newY / 100
-    positionChanged = true
-  end
-  if positionChanged then core.persistSettings() end
-
+  return height
 end
+
+local M = {}
+
+function M.draw(x, y, w)
+  y = K.heading(I18N.get('tab.settings'), nil, x, y, w) + 12
+  y = y + general(x, y, w) + 12
+  K.text(I18N.get('settings.appearance'), x, y + 10, 15, C.text, K.SEMIBOLD)
+  y = y + 32
+  return y + appearance(x, y, w)
+end
+
+function M.bar(x, cy, w)
+  if K.buttonRight('settings_reset', I18N.get('settings.reset'), x + w, cy - 15, 30, { tooltip = I18N.get('settings.reset_hint') }) then
+    core.resetAppearance()
+    T.applyAccent(core.state.settings.accentIndex)
+    T.applyBgAlpha(core.state.settings.bgAlpha)
+  end
+  K.text(I18N.get('settings.saved', CONFIG.version), x, cy, 13, C.dim)
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/skin (src/ui/tabs/skin.lua) =====
 __modules['ui/tabs/skin'] = function()
--- Pestana: skins locales.
+-- Vista de skins locales, dentro de la pestana de coche (ui/tabs/car).
 local skin = import('features/skin')
+local car = import('features/car')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
-return function()
-  local skinState = skin.state
+local state = skin.state
+local ROW_H, GAP = 50, 4
 
-  sectionTitle(I18N.get('skin.title'), C.accentHi)
-  smallText(I18N.get('skin.local_only'))
+local M = {}
 
+function M.draw(x, y, w, h)
+  local bottom = y + h
   local carID = ac.getCarID(0)
+  if state.carID ~= carID then skin.refresh() end -- la lista es la del coche actual
 
-  -- Actualizar la lista cuando cambia el coche.
-  if skinState.carID ~= carID then
+  local top = y
+  y = K.heading(I18N.get('skin.title', car.displayName(carID)), I18N.get('skin.local_only'), x, y, w - 44) + 12
+  if K.buttonRight('skin_reload', '', x + w, top + 7, 30, { icon = 'refresh', tooltip = I18N.get('common.reload') }) then
     skin.refresh()
   end
 
-  smallText(I18N.get('skin.car', tostring(carID)), C.text)
-  ui.dummy(vec2(0, 4))
-
-  -- Sin skins: aviso y boton de recarga
-  if #skinState.skins == 0 then
-    smallText(I18N.get('skin.not_found'))
-    smallText(I18N.get('skin.check_path'))
-    ui.dummy(vec2(0, 8))
-    if styledButton(I18N.get('skin.reload'), vec2(-0.1, 34), true) then
-      skin.refresh()
-    end
-    return
+  if #state.skins == 0 then
+    local lower, retry = K.notice('skin_retry', I18N.get('skin.not_found'), I18N.get('common.retry'), x, y, w)
+    if retry then skin.refresh() end
+    return lower
   end
 
-  smallText(I18N.get('skin.count', #skinState.skins))
-  ui.dummy(vec2(0, 4))
+  state.filter = K.input('skin_filter', state.filter, x, y, w, 36,
+      { icon = 'search', hint = I18N.get('skin.filter', #state.skins) })
+  y = y + 48
 
-  if styledButton(I18N.get('skin.reload_list'), vec2(-0.1, 28), false) then
-    skin.refresh()
+  local needle = state.filter:lower()
+  local shown = {}
+  for i, s in ipairs(state.skins) do
+    if needle == '' or s.label:lower():find(needle, 1, true) then shown[#shown + 1] = i end
+  end
+  if #shown == 0 then
+    K.text(I18N.get('common.no_results'), x + 2, y + 14, 15, C.dim)
+    return bottom
   end
 
-  ui.dummy(vec2(0, 6))
-
-  -- Lista con scroll para que no desborde la ventana si hay muchas skins
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  local listHeight = math.max(120, ui.availableSpaceY() - 62)
-  ui.childWindow('cp_skin_list', vec2(-0.1, listHeight), false, function()
-    for i, s in ipairs(skinState.skins) do
-      local buttonPos = ui.getCursor()
-      local label = '          ' .. s.label .. '##skin_' .. s.id
-      if styledButton(label, vec2(-0.1, 48), skinState.selected == i) then
-        skinState.selected = i
-      end
-      local previewMin = buttonPos + vec2(4, 1)
-      local previewMax = buttonPos + vec2(72, 47)
-      ui.drawImage(s.preview or 'color::30303A', previewMin, previewMax,
-          rgbm.colors.white, vec2(0.18, 0.18), vec2(0.82, 0.82), ui.ImageFit.Fit)
+  K.list('cp_skin_list', x, y, w, bottom - y, #shown * (ROW_H + GAP) - GAP, function(width)
+    for n, i in ipairs(shown) do
+      local s = state.skins[i]
+      local rowY = (n - 1) * (ROW_H + GAP)
+      if K.row('skin_' .. s.id, 0, rowY, width, ROW_H, state.selected == i) then state.selected = i end
+      ui.drawImage(s.preview or 'color::30303A', vec2(5, rowY + 5), vec2(75, rowY + 45), C.white,
+          vec2(0, 0), vec2(1, 1), ui.ImageFit.Fill or ui.ImageFit.Fit)
+      local right = width - 12
+      if s.id == state.applied then right = K.pill(I18N.get('skin.applied'), right, rowY + ROW_H / 2) end
+      K.text(s.label, 87, rowY + ROW_H / 2, 15, C.text, K.SEMIBOLD, right - 97)
     end
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-
-  ui.dummy(vec2(0, 8))
-
-  if styledButton(I18N.get('skin.apply'), vec2(-0.1, 38), true) then
-    local selected = skinState.skins[skinState.selected]
-    if selected then
-      skin.apply(selected)
-    end
-  end
-
-  if skinState.message ~= '' then
-    ui.dummy(vec2(0, 6))
-    ui.pushFont(ui.Font.Small)
-    ui.textWrapped(skinState.message)
-    ui.popFont()
-  end
+  return bottom
 end
+
+function M.hasBar() return #state.skins > 0 end
+
+function M.bar(x, cy, w)
+  local selected = state.skins[state.selected]
+  local pressed, left = K.buttonRight('skin_apply', I18N.get('skin.apply'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not selected })
+  K.pair(selected and selected.label or '', I18N.get('skin.apply_note'), x, cy, left - x - 12)
+  if pressed then skin.apply(selected) end
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/spectate (src/ui/tabs/spectate.lua) =====
 __modules['ui/tabs/spectate'] = function()
--- Pestana: espectador (elegir piloto, camara dron y que telemetria mostrar).
+-- Pestana: espectador (elegir piloto, segundo coche del plano, camara y telemetria).
 local spectate = import('features/spectate')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local data = spectate.data
+local ROW_H, GAP, SET_H = 40, 4, 44
+local OPTIONS_H = 5 * (SET_H + 1) + 7
 
-local function styledCheckbox(label, value)
-  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surface)
-  ui.pushStyleColor(ui.StyleColor.CheckMark, C.accentHi)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 5)
-  local clicked = ui.checkbox(label, value)
-  ui.popStyleVar(1)
-  ui.popStyleColor(2)
-  return clicked
-end
+local choosing = false    -- "Elegir" activo: las filas ofrecen fijar el segundo coche
+local savePending = false -- los deslizadores se guardan al soltarlos
 
-local function styledSlider(id, value, min, max, fmt)
-  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surface)
-  ui.pushStyleColor(ui.StyleColor.SliderGrab, C.accent)
-  ui.pushStyleColor(ui.StyleColor.SliderGrabActive, C.accentHi)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 9)
-  ui.setNextItemWidth(ui.availableSpaceX())
-  local v, changed = ui.slider(id, value, min, max, fmt)
-  ui.popStyleVar(1)
-  ui.popStyleColor(3)
-  return v, changed
-end
+local function driverName(index) return ac.getDriverName(index) or ('#' .. tostring(index)) end
 
-return function()
-  local s = data.settings
-  sectionTitle(I18N.get('tab.spectate'), C.accentHi)
-
-  -- Estado actual
-  if data.active then
-    smallText(I18N.get('spectate.watching', spectate.label(data.target)), C.accentHi)
-    if data.companion then
-      smallText(I18N.get('spectate.with', spectate.label(data.companion)))
-    end
-    -- Fantasma sin pedales (pasada antigua): avisar de por que salen sin datos.
-    for _, i in ipairs({ data.target, data.companion }) do
-      if spectate.isGhost(i) and not spectate.ghostHasPedals(i) then
-        smallText(I18N.get('spectate.ghost_note'))
-        break
-      end
-    end
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('spectate.stop'), vec2(-0.1, 34), true) then spectate.stop() end
-  else
-    smallText(I18N.get('spectate.hint'))
-  end
-
-  -- Telemetria a mostrar (cada casilla por separado)
-  sectionTitle(I18N.get('spectate.show_title'), C.accentHi)
-  if styledCheckbox(I18N.get('spectate.show_pedals'), s.showPedals) then
-    s.showPedals = not s.showPedals
-    spectate.persist()
-  end
-  if styledCheckbox(I18N.get('spectate.show_wheel'), s.showWheel) then
-    s.showWheel = not s.showWheel
-    spectate.persist()
-  end
-
-  -- Camara
-  sectionTitle(I18N.get('spectate.camera_title'), C.accentHi)
-  smallText(I18N.get('spectate.height'))
-  local h, hChanged = styledSlider('##spect_height', s.height, 0.5, 2.5, '%.1fx')
-  if hChanged then s.height = h spectate.persist() end
-  smallText(I18N.get('spectate.pitch'))
-  local p, pChanged = styledSlider('##spect_pitch', s.pitch, 45, 88, '%.0f°')
-  if pChanged then s.pitch = p spectate.persist() end
-
-  -- Lista de pilotos
-  sectionTitle(I18N.get('spectate.players_title'), C.accentHi)
-  local players = spectate.players()
-  if #players == 0 then
-    smallText(I18N.get('spectate.empty'))
-    return
-  end
-
-  local selectedValid = false
+local function selectedDriver(players)
   for _, i in ipairs(players) do
-    if i == data.selected then selectedValid = true end
+    if i == data.selected then return i end
   end
-  if not selectedValid then data.selected = nil end
-
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  local listHeight = math.max(64, ui.availableSpaceY() - 130)
-  ui.childWindow('cp_spectate_list', vec2(-0.1, listHeight), false, function()
-    for _, i in ipairs(players) do
-      local label = spectate.label(i)
-      if i == data.target then label = label .. '  (' .. I18N.get('spectate.live') .. ')' end
-      if styledButton(label .. '##spect_' .. i, vec2(-0.1, 30), data.selected == i) then
-        data.selected = i
-      end
-    end
-  end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-
-  ui.dummy(vec2(0, 6))
-  local w = (ui.availableSpaceX() - 6) / 2
-  if styledButton(I18N.get('spectate.start'), vec2(w, 34), true,
-      data.selected == nil or data.selected == data.target) then
-    spectate.start(data.selected)
-  end
-  ui.sameLine(0, 6)
-  -- Segundo coche del plano: automatico (el mas cercano) o fijado a mano.
-  local manual = data.manualCompanion ~= nil
-  local companionLabel = manual and I18N.get('spectate.companion_manual') or I18N.get('spectate.companion_auto')
-  local canPin = data.selected ~= nil and data.selected ~= data.target
-  if styledButton(companionLabel .. '##spect_companion', vec2(w, 34), manual, not (manual or canPin)) then
-    data.manualCompanion = (not manual) and data.selected or nil
-  end
-  ui.dummy(vec2(0, 2))
-  smallText(I18N.get('spectate.pits_note'))
+  data.selected = nil
 end
+
+-- A quien se esta viendo, con quien y el boton para dejarlo. Devuelve la y inferior.
+local function drawActive(x, y, w)
+  local note
+  -- Fantasma sin pedales (pasada antigua): avisar de por que salen sin datos.
+  for _, i in ipairs({ data.target, data.companion }) do
+    if spectate.isGhost(i) and not spectate.ghostHasPedals(i) then note = I18N.get('spectate.ghost_note') end
+  end
+  local noteHeight = note and K.wrapHeight(note, w - 28, 13) + 10 or 0
+  K.card(x, y, w, 60 + noteHeight, C.greenSoft)
+  local pressed, left = K.buttonRight('spect_stop', I18N.get('spectate.stop'), x + w - 14, y + 15, 30)
+  K.pair(I18N.get('spectate.watching', driverName(data.target)),
+      data.companion and I18N.get('spectate.with', driverName(data.companion)) or nil, x + 14, y + 30, left - x - 26)
+  if note then K.wrap(note, x + 14, y + 58, w - 28, 13, C.dim) end
+  if pressed then spectate.stop() end
+  return y + 60 + noteHeight + 12
+end
+
+local function drawRow(i, y, w, manual)
+  local id = 'spect_' .. i
+  local selected = data.selected == i
+  local cy = y + ROW_H / 2
+  K.rowBackground(id, 0, y, w, ROW_H, selected)
+  local right = w - 12
+  if i == data.target then
+    right = K.pill(I18N.get('spectate.live'), right, cy, 'red') - 10
+  elseif manual then
+    if data.manualCompanion == i then
+      right = K.pill(I18N.get('spectate.second_car'), right, cy, 'green') - 10
+    else
+      local pressed, left = K.buttonRight('spect_pin_' .. i, I18N.get('spectate.pin'), right + 6, cy - 14, 28)
+      if pressed then data.manualCompanion = i end
+      right = left - 10
+    end
+  elseif selected then
+    K.icon('check', right - 8, cy, 16)
+    right = right - 26
+  end
+  local name = K.text(driverName(i), 12, cy, 15, C.text, K.SEMIBOLD, w * 0.45)
+  K.text(ac.getCarName(i) or '', 24 + name, cy, 15, C.dim, nil, right - name - 24)
+  if K.rowHit(id, 0, y, w, ROW_H) then data.selected = i end
+end
+
+local function drawOptions(x, y, w)
+  local s = data.settings
+  K.card(x, y, w, OPTIONS_H)
+  local inner, right = x + 14, x + w - 14
+  y = y + 3
+
+  local manual = choosing or data.manualCompanion ~= nil
+  local options = { { 'auto', I18N.get('spectate.companion_auto') }, { 'manual', I18N.get('spectate.companion_manual') } }
+  local cy = K.setting(I18N.get('spectate.second_car_label'), inner, y, w - 28, SET_H)
+  local mode = K.segment('spect_companion', options, manual and 'manual' or 'auto', right - K.segmentWidth(options, 30), cy - 15, nil, 30)
+  if mode == 'auto' then
+    choosing, data.manualCompanion = false, nil
+  elseif mode == 'manual' then
+    choosing = true
+  end
+  y = y + SET_H + 1
+
+  local moving = false
+  local function slider(key, label, min, max, format)
+    local rowY = K.setting(I18N.get(label), inner, y, w - 28, SET_H)
+    local value, active = K.slider('spect_' .. key, s[key], min, max, right - 244, rowY, 190)
+    s[key], moving = value, moving or active
+    K.textRight((string.format(format, value):gsub('%.', I18N.get('common.decimal'))), right, rowY, 15, C.text)
+    y = y + SET_H + 1
+  end
+  slider('height', 'spectate.height', 0.5, 2.5, '%.1fx')
+  slider('pitch', 'spectate.pitch', 45, 88, '%.0f°')
+  if moving then
+    savePending = true
+  elseif savePending then
+    savePending = false
+    spectate.persist()
+  end
+
+  for n, key in ipairs({ 'showPedals', 'showWheel' }) do
+    cy = K.setting(I18N.get(key == 'showPedals' and 'spectate.show_pedals' or 'spectate.show_wheel'), inner, y, w - 28, SET_H, n == 2)
+    if K.toggle('spect_' .. key, s[key], right, cy) then
+      s[key] = not s[key]
+      spectate.persist()
+    end
+    y = y + SET_H + 1
+  end
+end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  local bottom = y + h
+  y = K.heading(I18N.get('spectate.title'), I18N.get('spectate.hint'), x, y, w) + 12
+  if data.active then y = drawActive(x, y, w) end
+
+  local players = spectate.players()
+  local contentHeight = math.max(ROW_H, #players * (ROW_H + GAP) - GAP)
+  local listHeight = math.min(contentHeight, math.max(ROW_H * 3, bottom - y - OPTIONS_H - 12))
+  if #players == 0 then
+    K.card(x, y, w, ROW_H)
+    K.text(I18N.get('spectate.empty'), x + 12, y + ROW_H / 2, 15, C.dim, nil, w - 24)
+  else
+    K.list('cp_spectate_list', x, y, w, listHeight, contentHeight, function(width)
+      for n, i in ipairs(players) do
+        drawRow(i, (n - 1) * (ROW_H + GAP), width, choosing or data.manualCompanion ~= nil)
+      end
+    end)
+  end
+  y = y + listHeight + 12
+  drawOptions(x, y, w)
+  return y + OPTIONS_H
+end
+
+function M.hasBar() return #spectate.players() > 0 end
+
+function M.bar(x, cy, w)
+  local selected = selectedDriver(spectate.players())
+  local watching = selected ~= nil and data.active and selected == data.target
+  local label = selected and I18N.get('spectate.start', K.fit(driverName(selected), 150, 15, K.SEMIBOLD)) or I18N.get('spectate.start_none')
+  local pressed, left = K.buttonRight('spect_start', label, x + w, cy - 18, 36,
+      { kind = 'primary', icon = 'eye', disabled = not selected or watching })
+  if selected then
+    K.pair(driverName(selected), ac.getCarName(selected) or '', x, cy, left - x - 12)
+  else
+    K.pair(I18N.get('spectate.pick'), I18N.get('spectate.pits_note'), x, cy, left - x - 12)
+  end
+  if pressed then spectate.start(selected) end
+end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/teleport (src/ui/tabs/teleport.lua) =====
 __modules['ui/tabs/teleport'] = function()
--- Pestana: reaparicion / TP y boton de retorno.
+-- Pestana: punto de reaparicion, tecla para volver a el y boxes.
+local core = import('core')
 local teleport = import('features/teleport')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
-return function()
-  local returnButton = teleport.returnButton
+local M = {}
 
-  sectionTitle(I18N.get('teleport.title'), C.accentHi)
-  if styledButton(I18N.get('teleport.save'), vec2(-0.1, 34), false) then teleport.savePoint() end
-  if styledButton(I18N.get('teleport.return'), vec2(-0.1, 34), false) then teleport.teleportToPoint() end
-  if styledButton(I18N.get('teleport.pits'), vec2(-0.1, 34), false) then teleport.teleportToPits() end
+function M.draw(x, y, w)
+  y = K.heading(I18N.get('tab.teleport'), nil, x, y, w) + 12
+  local inner, innerW = x + 14, w - 28
+  local saved = core.state.savedPoint ~= nil
 
-  sectionTitle(I18N.get('teleport.button_title'), C.accentHi)
-  smallText(I18N.get('teleport.assign_hint'))
-  ui.dummy(vec2(0, 4))
-  returnButton:control(vec2(ui.availableSpaceX(), 30))
-  ui.dummy(vec2(0, 2))
-  if returnButton:configured() then
-    smallText(I18N.get('teleport.assigned', tostring(returnButton:boundTo())), C.accentHi)
-  else
-    smallText(I18N.get('teleport.unassigned'))
+  -- Punto guardado. Sin punto, la accion principal es guardarlo.
+  K.card(x, y, w, 146)
+  local titleX = inner
+  if K.icon('location', inner + 8, y + 24, 16) then titleX = inner + 26 end
+  local pillX = K.pill(I18N.get(saved and 'teleport.has_point' or 'teleport.no_point_pill'), inner + innerW, y + 24, saved and 'green' or nil)
+  K.text(I18N.get('teleport.point'), titleX, y + 24, 15, C.text, K.SEMIBOLD, pillX - titleX - 10)
+  if K.button('tp_return', I18N.get('teleport.return'), inner, y + 44, innerW, 46,
+      { kind = saved and 'primary' or 'default', disabled = not saved }) then
+    teleport.teleportToPoint()
   end
+  if K.button('tp_save', I18N.get(saved and 'teleport.save_new' or 'teleport.save'), inner, y + 98, innerW, 36,
+      { kind = saved and 'default' or 'primary' }) then
+    teleport.savePoint()
+  end
+  y = y + 158
+
+  -- Tecla para volver
+  local controlW = 170
+  K.card(x, y, w, 64)
+  K.pair(I18N.get('teleport.key'), I18N.get('common.works_closed'), inner, y + 32, innerW - controlW - 12)
+  K.control(teleport.returnButton, inner + innerW - controlW, y + 17, controlW, 30)
+  y = y + 76
+
+  -- Boxes
+  K.card(x, y, w, 64)
+  local pressed, left = K.buttonRight('tp_pits', I18N.get('teleport.pits'), inner + innerW, y + 17, 30)
+  K.pair(I18N.get('teleport.pits_title'), I18N.get('teleport.pits_note'), inner, y + 32, left - inner - 12)
+  if pressed then teleport.teleportToPits() end
+  return y + 64
 end
+
+return M
 end
 
 -- ===== modulo: ui/tabs/track (src/ui/tabs/track.lua) =====
 __modules['ui/tabs/track'] = function()
--- Pestana: votacion de mapa.
+-- Pestana: circuito. Elegir uno y proponerlo, o votar la propuesta que haya en marcha.
 local mv = import('features/mapvote')
+local voteCard = import('ui/vote_card')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton, drawProgress =
-  T.C, T.smallText, T.sectionTitle, T.styledButton, T.drawProgress
+local C = T.C
 
 local mapvote = mv.data
-mapvote.expanded = mapvote.expanded or {}   -- [track id] = true si el desplegable esta abierto
+mapvote.expanded = mapvote.expanded or {}   -- [carpeta del circuito] = true si esta desplegado
 
--- Agrupa las entradas (una por layout) por circuito. Se recalcula solo cuando cambia la lista.
-local groupsCache, groupsSource = nil, nil
+local ROW_H, SUB_H, GAP, INDENT = 40, 36, 4, 26
+local MAX_GROUPS = 150
 
-local function trim(s)
-  return (s:gsub('^%s+', ''):gsub('%s+$', ''))
+local function failed() return mapvote.tracksState == 'error' or mapvote.statusError ~= nil end
+local function changing() return mapvote.status and mapvote.status.changing end
+local function voting() return mapvote.status and mapvote.status.active and mapvote.status.proposal end
+
+local function currentName()
+  local current = mapvote.status and mapvote.status.current
+  return current and mv.cleanName(current.name) or nil
 end
 
--- Prefijo comun de todos los nombres, cortado en un limite de palabra
-local function commonPrefix(names)
-  local prefix = names[1] or ''
-  for i = 2, #names do
-    local n, j = names[i], 0
-    while j < #prefix and j < #n and prefix:byte(j + 1) == n:byte(j + 1) do j = j + 1 end
-    prefix = prefix:sub(1, j)
-  end
-  if #prefix < #(names[1] or '') then
-    prefix = prefix:match('^(.*[%s%-%[%(])') or ''
-  end
-  return trim((prefix:gsub('[%s%-%[%(]+$', '')))
+local function isCurrent(entry)
+  local current = mapvote.status and mapvote.status.current
+  return current ~= nil and entry.track == current.track and entry.layout == current.layout
 end
 
--- Nombre corto del layout dentro de su grupo ("Ebisu - North" -> "North")
-local function layoutLabel(entry, groupName)
-  local name = entry.name or ''
-  if entry.layout == '' then return I18N.get('track.default_layout') end
-  if groupName ~= '' and name:lower():sub(1, #groupName) == groupName:lower() then
-    local rest = trim(name:sub(#groupName + 1):gsub('^[%s%-:]+', ''))
-    rest = rest:match('^%[(.*)%]$') or rest
-    if rest ~= '' then return rest end
-  end
-  return name
-end
+local function layoutName(entry) return entry.label or I18N.get('track.default_layout') end
 
-local function buildGroups(tracks)
-  local byTrack, list = {}, {}
-  for _, e in ipairs(tracks) do
-    local key = e.track or e.name
-    local g = byTrack[key]
-    if not g then
-      g = { key = key, entries = {} }
-      byTrack[key] = g
-      list[#list + 1] = g
-    end
-    g.entries[#g.entries + 1] = e
-  end
-  for _, g in ipairs(list) do
-    local name
-    for _, e in ipairs(g.entries) do
-      if e.layout == '' then name = e.name break end
-    end
-    if not name and #g.entries > 1 then
-      local names = {}
-      for i, e in ipairs(g.entries) do names[i] = e.name or '' end
-      name = commonPrefix(names)
-      if #name < 3 then name = nil end
-    end
-    g.name = name or (#g.entries == 1 and g.entries[1].name) or tostring(g.key)
-    g.lname = string.lower(g.name)
-    for _, e in ipairs(g.entries) do
-      e.label = layoutLabel(e, g.name)
-      e.lname = string.lower(e.name or '')
-    end
-    -- La entrada por defecto primero, el resto en orden alfabetico
-    table.sort(g.entries, function(a, b)
-      if (a.layout == '') ~= (b.layout == '') then return a.layout == '' end
-      return string.lower(a.label) < string.lower(b.label)
-    end)
-  end
-  table.sort(list, function(a, b) return a.lname < b.lname end)
-  return list
-end
-
-local function getGroups()
-  if groupsSource ~= mapvote.tracks then
-    groupsSource = mapvote.tracks
-    groupsCache = buildGroups(mapvote.tracks or {})
-  end
-  return groupsCache or {}
-end
-
--- Cabecera del desplegable: boton con flecha a la izquierda y numero de layouts
-local function groupHeader(g, open, containsSelected)
-  local p = ui.getCursor()
-  local label = string.format('%s  (%d)##grp_%s', g.name, #g.entries, tostring(g.key))
-  local pressed = styledButton(label, vec2(-0.1, 28), containsSelected and not open)
-  local cx, cy, s = p.x + 14, p.y + 14, 4.5
-  pcall(function()
-    if open then
-      ui.drawTriangleFilled(vec2(cx - s, cy - s * 0.6), vec2(cx + s, cy - s * 0.6), vec2(cx, cy + s * 0.7), C.text)
-    else
-      ui.drawTriangleFilled(vec2(cx - s * 0.6, cy - s), vec2(cx - s * 0.6, cy + s), vec2(cx + s * 0.7, cy), C.text)
-    end
-  end)
-  return pressed
-end
-
-local function entryButton(e, label)
-  if styledButton(label .. '##map_' .. e.id, vec2(-0.1, 28), mapvote.selected == e.id) then
-    mapvote.selected = e.id
-  end
-end
-
-return function()
-  if mapvote.tracksState == 'error' or mapvote.statusError then
-    sectionTitle(I18N.get('tab.track'), C.accentHi)
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then mv.retry() end
-    return
-  end
-
-  local st = mapvote.status
-
-  sectionTitle(I18N.get('track.current'), C.accentHi)
-  if st and st.current then
-    ui.pushFont(ui.Font.Small)
-    ui.textWrapped(st.current.name)
-    ui.popFont()
-  else
-    smallText(I18N.get('common.loading'))
-  end
-
-  -- Cambio aprobado: cuenta atras
-  if st and st.changing then
-    sectionTitle(I18N.get(st.changeKind == 'preset' and 'track.changing_preset' or 'track.changing'), C.accentHi)
-    smallText(I18N.get('track.restart', st.changeInSeconds or 0), C.accentHi)
-    return
-  end
-
-  -- Votacion en curso
-  if st and st.active and st.proposal then
-    sectionTitle(I18N.get('track.vote_active'), C.accentHi)
-    ui.pushFont(ui.Font.Small)
-    ui.textWrapped(st.proposal.name)
-    ui.popFont()
-    smallText(I18N.get('track.proposer', tostring(st.proposer or '?')))
-    smallText(I18N.get('track.votes', st.yes, st.needed, st.connectedAtStart))
-    smallText(I18N.get('track.time_left', st.secondsLeft))
-    ui.dummy(vec2(0, 4))
-    drawProgress(st.yes / math.max(1, st.needed))
-
-    local voted = mapvote.myVoteFor == st.proposal.id
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('track.yes'), vec2(w, 36), voted and mapvote.myVote == true) then mv.castVote(true) end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('track.no'), vec2(w, 36), voted and mapvote.myVote == false) then mv.castVote(false) end
-    return
-  end
-
-  -- Sin votacion: elegir mapa y proponer
-  local cooldown = st and st.cooldownLeft or 0
-  sectionTitle(I18N.get('track.propose_title'), C.accentHi)
-  if cooldown > 0 then
-    smallText(I18N.get('track.cooldown', cooldown), C.accentHi)
-  end
-
-  if mapvote.tracksState == 'loading' then
-    smallText(I18N.get('track.loading_list'))
-  end
-
-  ui.setNextItemWidth(ui.availableSpaceX())
-  mapvote.filter = ui.inputText('##mapfilter', mapvote.filter)
-  if mapvote.filter == '' then smallText(I18N.get('track.filter_hint')) end
-  ui.dummy(vec2(0, 4))
-
-  local needle = string.lower(mapvote.filter or '')
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  local listHeight = math.max(120, ui.availableSpaceY() - 160)
-  ui.childWindow('cp_map_list', vec2(-0.1, listHeight), false, function()
-    local shown, limited = 0, false
-    for _, g in ipairs(getGroups()) do
-      -- Con filtro: si coincide el circuito se ven todos sus layouts; si no, solo los que coinciden
-      local groupMatch = needle == '' or string.find(g.lname, needle, 1, true) ~= nil
-      local visible = {}
-      for _, e in ipairs(g.entries) do
-        if groupMatch or string.find(e.lname, needle, 1, true) then visible[#visible + 1] = e end
-      end
-
-      if #visible > 0 then
-        shown = shown + 1
-        if shown > 150 then limited = true break end
-
-        if #g.entries == 1 then
-          entryButton(g.entries[1], g.entries[1].name)
-        else
-          local containsSelected = false
-          for _, e in ipairs(g.entries) do
-            if e.id == mapvote.selected then containsSelected = true break end
-          end
-          -- Al filtrar por layout el grupo se abre solo para mostrar las coincidencias
-          local forced = needle ~= '' and not groupMatch
-          local open = forced or mapvote.expanded[g.key] == true
-          if groupHeader(g, open, containsSelected) and not forced then
-            mapvote.expanded[g.key] = not open
-            open = not open
-          end
-          if open then
-            ui.indent(16)
-            for _, e in ipairs(visible) do entryButton(e, e.label) end
-            ui.unindent(16)
-            ui.dummy(vec2(0, 2))
-          end
-        end
-      end
-    end
-    if limited then smallText(I18N.get('track.more_results')) end
-    if shown == 0 then smallText(I18N.get('track.no_results')) end
-  end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-
-  ui.dummy(vec2(0, 8))
-  local entry
+local function selectedEntry()
   for _, e in ipairs(mapvote.tracks) do
-    if e.id == mapvote.selected then entry = e break end
+    if e.id == mapvote.selected then return e end
   end
-  local isCurrent = entry and st and st.current
-      and entry.track == st.current.track and entry.layout == st.current.layout
-  local canPropose = entry ~= nil and cooldown <= 0 and not isCurrent
-
-  if styledButton(I18N.get('track.propose'), vec2(-0.1, 38), true, not canPropose) then mv.propose(entry) end
-  if isCurrent then smallText(I18N.get('track.already_current')) end
-  ui.dummy(vec2(0, 4))
-  if styledButton(I18N.get('track.reload'), vec2(-0.1, 26), false) then mv.loadTracks() end
 end
+
+-- Filas a mostrar segun el filtro y los circuitos desplegados: { group, open, forced } o { entry }.
+-- Con filtro, si coincide el circuito se ven todos sus trazados; si no, solo los que coinciden.
+local function visibleRows()
+  local rows, groups = {}, 0
+  local needle = string.lower(mapvote.filter or '')
+  for _, g in ipairs(mv.groups()) do
+    local groupMatch = needle == '' or g.lname:find(needle, 1, true) ~= nil
+    local entries = {}
+    for _, e in ipairs(g.entries) do
+      if groupMatch or e.lname:find(needle, 1, true) then entries[#entries + 1] = e end
+    end
+    if #entries > 0 then
+      groups = groups + 1
+      if groups > MAX_GROUPS then return rows, true end
+      local forced = #g.entries > 1 and needle ~= '' and not groupMatch
+      local open = #g.entries > 1 and (forced or mapvote.expanded[g.key] == true)
+      rows[#rows + 1] = { group = g, open = open, forced = forced }
+      if open then
+        for _, e in ipairs(entries) do rows[#rows + 1] = { entry = e } end
+      end
+    end
+  end
+  return rows, false
+end
+
+local function drawGroup(row, y, w)
+  local g = row.group
+  local single = #g.entries == 1 and g.entries[1] or nil
+  local containsSelected = false
+  for _, e in ipairs(g.entries) do
+    if e.id == mapvote.selected then containsSelected = true end
+  end
+  local selected = containsSelected and not row.open
+  local cy = y + ROW_H / 2
+  if K.row('group_' .. tostring(g.key), 0, y, w, ROW_H, selected) then
+    if single then
+      mapvote.selected = single.id
+    elseif not row.forced then
+      mapvote.expanded[g.key] = not row.open
+    end
+  end
+  local right = w - 12
+  if single then
+    if selected then K.icon('check', right - 8, cy, 16) right = right - 26 end
+  else
+    K.icon(row.open and 'down' or 'right', right - 8, cy, 14)
+    right = right - 28
+  end
+  if single and isCurrent(single) then
+    right = K.pill(I18N.get('track.here'), right, cy) - 10
+  else
+    right = right - K.textRight(I18N.get(single and 'track.layout_count_one' or 'track.layout_count', #g.entries), right, cy, 13, C.dim) - 10
+  end
+  K.text(g.name, 12, cy, 15, C.text, K.SEMIBOLD, right - 12)
+end
+
+local function drawEntry(entry, y, w)
+  local selected = entry.id == mapvote.selected
+  local cy = y + SUB_H / 2
+  if K.row('entry_' .. entry.id, INDENT, y, w - INDENT, SUB_H, selected) then mapvote.selected = entry.id end
+  local right = w - 12
+  if selected then K.icon('check', right - 8, cy, 16) right = right - 26 end
+  if isCurrent(entry) then right = K.pill(I18N.get('track.here'), right, cy) - 10 end
+  K.text(layoutName(entry), INDENT + 12, cy, 15, C.text, nil, right - INDENT - 12)
+end
+
+local function drawPicker(x, y, w, bottom)
+  y = K.heading(I18N.get('track.propose_title'), I18N.get('track.propose_hint'), x, y, w) + 12
+  mapvote.filter = K.input('track_filter', mapvote.filter, x, y, w - 46, 36,
+      { icon = 'search', hint = I18N.get('track.filter_hint') })
+  if K.button('track_reload', '', x + w - 36, y, 36, 36, { icon = 'refresh', tooltip = I18N.get('common.reload') }) then
+    mv.loadTracks()
+  end
+  y = y + 48
+
+  local rows, limited = visibleRows()
+  if #rows == 0 then
+    K.text(I18N.get(mapvote.tracksState == 'ok' and 'common.no_results' or 'track.loading_list'), x + 2, y + 14, 15, C.dim)
+    return bottom
+  end
+  local contentHeight = limited and 24 or -GAP
+  for _, row in ipairs(rows) do contentHeight = contentHeight + (row.group and ROW_H or SUB_H) + GAP end
+  K.list('cp_track_list', x, y, w, bottom - y, contentHeight, function(width)
+    local rowY = 0
+    for _, row in ipairs(rows) do
+      if row.group then
+        drawGroup(row, rowY, width)
+        rowY = rowY + ROW_H + GAP
+      else
+        drawEntry(row.entry, rowY, width)
+        rowY = rowY + SUB_H + GAP
+      end
+    end
+    if limited then K.text(I18N.get('track.more_results'), 2, rowY + 10, 13, C.dim) end
+  end)
+  return bottom
+end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  if failed() then
+    y = K.heading(I18N.get('tab.track'), nil, x, y, w) + 12
+    local lower, retry = K.notice('track_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then mv.retry() end
+    return lower
+  end
+
+  local name = currentName()
+  local here = name and I18N.get('track.you_are_at', name) or I18N.get('common.loading')
+  if changing() then
+    local preset = mapvote.status.changeKind == 'preset'
+    y = K.heading(I18N.get(preset and 'track.changing_preset' or 'track.changing'), here, x, y, w) + 12
+    return (K.notice('track_changing', I18N.get('track.restart', mapvote.status.changeInSeconds or 0), nil, x, y, w))
+  elseif voting() then
+    y = K.heading(I18N.get('track.vote_active'), here, x, y, w) + 12
+    local height = voteCard.height(w - 32, true) + 32
+    K.card(x, y, w, height)
+    voteCard.draw('tab_vote', x + 16, y + 16, w - 32, true)
+    y = y + height + 12
+    return y + K.wrap(I18N.get('track.wait_vote'), x, y, w, 13, C.dim)
+  end
+  return drawPicker(x, y, w, y + h)
+end
+
+function M.hasBar() return not failed() and not changing() and not voting() end
+
+function M.bar(x, cy, w)
+  local entry = selectedEntry()
+  local cooldown = mapvote.status and mapvote.status.cooldownLeft or 0
+  local title, note = I18N.get('track.pick'), I18N.get('track.restart_note')
+  if entry then
+    local several = false
+    for _, g in ipairs(mv.groups()) do
+      if g.name == entry.groupName and #g.entries > 1 then several = true end
+    end
+    title = several and (entry.groupName .. ', ' .. layoutName(entry)) or mv.cleanName(entry.name)
+  end
+  if cooldown > 0 then
+    note = I18N.get('track.cooldown', cooldown)
+  elseif entry and isCurrent(entry) then
+    note = I18N.get('track.already_current')
+  end
+  local pressed, left = K.buttonRight('track_propose', I18N.get('track.propose'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not entry or cooldown > 0 or isCurrent(entry) })
+  K.pair(title, note, x, cy, left - x - 12)
+  if pressed then mv.propose(entry) end
+end
+
+return M
 end
 
 -- ===== modulo: ui/theme (src/ui/theme.lua) =====
 __modules['ui/theme'] = function()
--- Colores y widgets reutilizables (tema oscuro moderno). Sin logica de negocio.
+-- Colores, acento, opacidad e iconos de CSP. Sin logica de negocio.
+-- Los controles (botones, listas, textos...) estan en ui/kit.
 local M = {}
 
+-- Color a partir de su codigo hexadecimal ('d8232a') y su opacidad.
+local function hex(code, alpha)
+  local function channel(from) return tonumber(code:sub(from, from + 1), 16) / 255 end
+  return rgbm(channel(1), channel(3), channel(5), alpha or 1)
+end
+M.hex = hex
+
 M.C = {
-  bg        = rgbm(0.045, 0.045, 0.070, 0.96),
-  surface   = rgbm(0.100, 0.100, 0.150, 1.00),
-  surfaceHi = rgbm(0.150, 0.140, 0.220, 1.00),
-  accent    = rgbm(0.600, 0.100, 0.100, 0.80),
-  accentHi  = rgbm(1.000, 0.200, 0.200, 1.00),
-  text      = rgbm(0.920, 0.950, 0.925, 1.00),
-  dim       = rgbm(0.620, 0.680, 0.635, 1.00),
+  text       = hex('f1f3f5'),
+  dim        = hex('a8afb9'), -- texto secundario
+  faint      = hex('8b929c'), -- titulos de grupo y datos descartados
+  line       = rgbm(1, 1, 1, 0.09),
+  card       = rgbm(1, 1, 1, 0.045),
+  cardHover  = rgbm(1, 1, 1, 0.085),
+  shade      = rgbm(0, 0, 0, 0.22), -- navegacion y barra de accion
+  field      = rgbm(1, 1, 1, 0.07),
+  fieldLine  = rgbm(1, 1, 1, 0.13),
+  button     = hex('272a35'),
+  buttonHi   = hex('353947'),
+  segment    = hex('3a3e4c'),
+  track      = rgbm(1, 1, 1, 0.12), -- fondo de barras de progreso y deslizadores
+  cap        = hex('e8eaee'), -- teclas
+  capText    = hex('14151b'),
+  green      = hex('35b868'),
+  greenBtn   = hex('1f7a45'),
+  greenBtnHi = hex('27935a'),
+  greenBg    = hex('1d4c31'),
+  greenText  = hex('9ff0bf'),
+  greenSoft  = hex('35b868', 0.13),
+  redBg      = hex('5b1d22'),
+  redText    = hex('ffb3b5'),
+  dangerLine = hex('8e3a40'),
+  dangerText = hex('ff8b8e'),
+  dangerSoft = hex('8e3a40', 0.35),
+  amber      = hex('e8b021'),
+  amberBg    = hex('54400f'),
+  amberBgHi  = hex('6b5215'),
+  amberText  = hex('ffdc85'),
+  border     = rgbm(1, 1, 1, 0.08),
+  white      = rgbm(1, 1, 1, 1),
 }
 local C = M.C
 
--- RGB base del fondo (sin alpha) para poder recalcular al cambiar transparencia.
-local BG_R, BG_G, BG_B = 0.045, 0.045, 0.070
+-- Fondo de las ventanas sin opacidad, para recalcularlo cuando cambia.
+local BG = hex('0d0e14')
 
--- Presets de color de acento (por defecto el rojo, T.DEFAULT_ACCENT). Tono oscuro
--- para botones/bordes (c) y version viva para hover y detalles (hi).
+-- Colores de acento: c = seleccion y accion principal; hover = raton encima; hi = textos y detalles.
 M.ACCENTS = {
-  { name = 'color.green',  c = rgbm(0.120, 0.500, 0.280, 0.80), hi = rgbm(0.250, 0.950, 0.480, 1.00) },
-  { name = 'color.purple', c = rgbm(0.360, 0.200, 0.620, 0.80), hi = rgbm(0.620, 0.400, 1.000, 1.00) },
-  { name = 'color.orange', c = rgbm(0.620, 0.320, 0.100, 0.80), hi = rgbm(1.000, 0.600, 0.250, 1.00) },
-  { name = 'color.blue',   c = rgbm(0.080, 0.400, 0.500, 0.80), hi = rgbm(0.250, 0.850, 0.950, 1.00) },
-  { name = 'color.red',    c = rgbm(0.600, 0.100, 0.100, 0.80), hi = rgbm(1.000, 0.200, 0.200, 1.00) },
+  { name = 'color.green',  c = hex('2f9e5b'), hover = hex('38b56a'), hi = hex('5fd68f') },
+  { name = 'color.purple', c = hex('7c4fd0'), hover = hex('9068e0'), hi = hex('b48cff') },
+  { name = 'color.orange', c = hex('c2621c'), hover = hex('d9772b'), hi = hex('ffa45c') },
+  { name = 'color.blue',   c = hex('1f7f95'), hover = hex('2797b0'), hi = hex('55cfe6') },
+  { name = 'color.red',    c = hex('d8232a'), hover = hex('ea3b42'), hi = hex('ff4a4f') },
 }
 
 -- Indice del acento por defecto (rojo). Debe coincidir con accentIndex en core.lua.
@@ -6074,54 +6639,19 @@ M.DEFAULT_ACCENT = 5
 
 function M.applyAccent(index)
   local a = M.ACCENTS[index] or M.ACCENTS[M.DEFAULT_ACCENT]
-  C.accent, C.accentHi = a.c, a.hi
+  C.accent, C.accentHover, C.accentHi = a.c, a.hover, a.hi
+  C.accentSoft = rgbm(a.c.r, a.c.g, a.c.b, 0.17)    -- fila elegida
+  C.accentStrong = rgbm(a.c.r, a.c.g, a.c.b, 0.24)  -- piloto o batalla en la salida
 end
+M.applyAccent(M.DEFAULT_ACCENT)
 
--- Opacidad minima del fondo (tambien es el minimo del slider de Ajustes).
+-- Opacidad minima del fondo (tambien es el minimo del deslizador de Ajustes).
 M.MIN_BG_ALPHA = 0.15
-M.bgAlpha = 1
 
 function M.applyBgAlpha(alpha)
-  M.bgAlpha = math.max(M.MIN_BG_ALPHA, math.min(1.0, alpha))
-  C.bg = rgbm(BG_R, BG_G, BG_B, M.bgAlpha)
+  C.bg = rgbm(BG.r, BG.g, BG.b, math.max(M.MIN_BG_ALPHA, math.min(1, alpha)))
 end
-
--- Ancho en pixeles de un texto con la fuente por defecto (con aproximacion si no hay measureText).
-function M.textWidth(text)
-  local ok, size = pcall(ui.measureText, text)
-  if ok and size and size.x then return size.x end
-  return #text * 8
-end
-
--- Texto grande: usa dwrite si el SDK lo ofrece; si no, texto normal.
-function M.bigText(text, size, color)
-  if ui.dwriteText then
-    ui.dwriteText(text, size, color)
-  else
-    ui.pushFont(ui.Font.Title)
-    ui.textColored(text, color)
-    ui.popFont()
-  end
-end
-
-function M.smallText(text, color)
-  ui.pushStyleColor(ui.StyleColor.Text, color or C.dim)
-  ui.textWrapped(text)
-  ui.popStyleColor(1)
-end
-
--- Boton con estilo (selected = resaltado con el color de acento)
-function M.styledButton(label, size, selected, disabled)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 9)
-  ui.pushStyleColor(ui.StyleColor.Button,        selected and C.accent   or C.surface)
-  ui.pushStyleColor(ui.StyleColor.ButtonHovered, selected and C.accentHi or C.surfaceHi)
-  ui.pushStyleColor(ui.StyleColor.ButtonActive,  C.accent)
-  ui.pushStyleColor(ui.StyleColor.Text,          C.text)
-  local pressed = ui.button(label, size, disabled and ui.ButtonFlags.Disabled or 0)
-  ui.popStyleColor(4)
-  ui.popStyleVar(1)
-  return pressed and not disabled
-end
+M.applyBgAlpha(0.92)
 
 -- Dibuja el primer icono de CSP que exista de la lista de nombres (ui.Icons.<nombre>)
 -- centrado en 'center'. Devuelve false si ninguno existe en este CSP (para usar un fallback).
@@ -6146,25 +6676,52 @@ function M.icon(candidates, center, size, color)
   return ok
 end
 
-function M.sectionTitle(text, color)
-  ui.dummy(vec2(0, 4))
-  M.smallText(string.upper(text), color or C.accentHi)
-  ui.dummy(vec2(0, 2))
+return M
 end
 
-function M.accentLine()
-  local p = ui.getCursor()
-  local w = ui.availableSpaceX()
-  ui.drawRectFilled(p, p + vec2(w, 2), C.accent, 1)
-  ui.dummy(vec2(0, 8))
+-- ===== modulo: ui/vote_card (src/ui/vote_card.lua) =====
+__modules['ui/vote_card'] = function()
+-- Votacion de circuito en marcha: propuesta, tiempo, recuento y botones. La comparten la pestana de
+-- circuito y la ventana flotante (ui/vote_window).
+local mv = import('features/mapvote')
+local T = import('ui/theme')
+local K = import('ui/kit')
+local I18N = import('i18n')
+local C = T.C
+
+local M = {}
+
+local function question(status) return I18N.get('track.vote_question', mv.cleanName(status.proposal.name)) end
+
+function M.height(w, large)
+  local status = mv.data.status
+  return K.wrapHeight(question(status), w - 70, 19, K.SEMIBOLD) + 76 + (large and 46 or 36)
 end
 
-function M.drawProgress(fraction)
-  local p = ui.getCursor()
-  local w = ui.availableSpaceX()
-  ui.drawRectFilled(p, p + vec2(w, 8), C.surface, 4)
-  ui.drawRectFilled(p, p + vec2(w * math.max(0, math.min(1, fraction)), 8), C.accent, 4)
-  ui.dummy(vec2(0, 12))
+-- large = botones grandes. Devuelve la y inferior.
+function M.draw(id, x, y, w, large)
+  local status = mv.data.status
+  K.pill(I18N.get('track.seconds', status.secondsLeft or 0), x + w, y + 13, 'amber')
+  y = y + K.wrap(question(status), x, y, w - 70, 19, C.text, K.SEMIBOLD) + 2
+  K.text(I18N.get('track.proposer', tostring(status.proposer or '?')), x, y + 9, 13, C.dim, nil, w)
+  y = y + 28
+
+  K.progress(x, y, w, status.yes / math.max(1, status.needed))
+  local width = K.text(tostring(status.yes), x, y + 22, 13, C.text, K.BOLD)
+  K.text(I18N.get('track.votes_needed', status.needed), x + width + 4, y + 22, 13, C.text)
+  K.textRight(I18N.get('track.votes_against', status.no), x + w, y + 22, 13, C.dim)
+  y = y + 46
+
+  local voted -- true, false o nil si aun no ha votado
+  if mv.data.myVoteFor == status.proposal.id then voted = mv.data.myVote end
+  local h, half = large and 46 or 36, (w - 10) / 2
+  if K.button(id .. '_yes', I18N.get('track.yes'), x, y, half, h, { kind = 'ok', icon = 'check', selected = voted == true }) then
+    mv.castVote(true)
+  end
+  if K.button(id .. '_no', I18N.get('track.no'), x + half + 10, y, half, h, { icon = 'close', selected = voted == false }) then
+    mv.castVote(false)
+  end
+  return y + h
 end
 
 return M
@@ -6172,58 +6729,28 @@ end
 
 -- ===== modulo: ui/vote_window (src/ui/vote_window.lua) =====
 __modules['ui/vote_window'] = function()
+-- Votacion de circuito en la esquina, para votar sin abrir el menu.
+local core = import('core')
 local mv = import('features/mapvote')
+local voteCard = import('ui/vote_card')
 local T = import('ui/theme')
-local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton, drawProgress =
-  T.C, T.smallText, T.sectionTitle, T.styledButton, T.drawProgress
+local K = import('ui/kit')
 
 local M = {}
 
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
+local WIDTH = 440
 
 function M.draw()
   local status = mv.data.status
   if not status or not status.active or not status.proposal then return end
-
-  local screenWidth = screenSize()
-  local width, height, margin = 370, 190, 32
-  local position = vec2(math.max(margin, screenWidth - width - margin), margin)
-
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow('clippingpoint/track_vote', position, vec2(width, height), false, true, function()
-    sectionTitle(I18N.get('track.vote_active'), C.accentHi)
-    ui.pushFont(ui.Font.Small)
-    ui.textWrapped(status.proposal.name)
-    ui.popFont()
-    smallText(I18N.get('track.proposer', tostring(status.proposer or '?')))
-    smallText(I18N.get('track.vote_counts', status.yes, status.no, status.needed))
-    smallText(I18N.get('track.time_left', status.secondsLeft))
-    drawProgress(status.yes / math.max(1, status.needed))
-
-    local voted = mv.data.myVoteFor == status.proposal.id
-    local buttonWidth = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('track.yes'), vec2(buttonWidth, 32),
-        voted and mv.data.myVote == true) then
-      mv.castVote(true)
-    end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('track.no'), vec2(buttonWidth, 32),
-        voted and mv.data.myVote == false) then
-      mv.castVote(false)
-    end
+  -- Con la pestana de circuito abierta la votacion ya se ve dentro del menu.
+  if core.state.open and core.state.tab == 'track' then return end
+  local height = voteCard.height(WIDTH - 40) + 28
+  local x, y = K.placeRight(WIDTH, height)
+  K.window('clippingpoint/track_vote', x, y, WIDTH, height, nil, function()
+    K.edge(height, T.C.accent)
+    voteCard.draw('vote', 22, 14, WIDTH - 40)
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M
@@ -6235,69 +6762,39 @@ __modules['ui/welcome'] = function()
 -- Indica la tecla configurada para abrir el menu. Desaparece al abrir el menu o tras unos segundos.
 local core = import('core')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
 local C = T.C
 
 local M = {}
 
-local WIDTH = 460
+local WIDTH, HEIGHT = 460, 176
 local DURATION = 12 -- segundos visible (sin contar el fundido)
 local FADE = 0.8    -- segundos de fundido de entrada/salida
-local TITLE_A, TITLE_B, TITLE_SIZE = 'Clipping', 'Point', 35
-local GREETING_SIZE = 24 -- tamano de "Bienvenido a"
 
-local height = 200 -- se ajusta al contenido
 local shownAt       -- os.clock() del primer frame en pista (nil = aun no)
 local closingAt     -- os.clock() en que empezo el fundido de salida
 local done = false
-local titleWidthA, titleWidthB
 
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
+local function content()
+  local center = WIDTH / 2
+  K.textCenter(I18N.get('welcome.title'), center, 32, 15, C.dim)
 
-local function measureTitle(text, fallback)
-  if ui.measureDWriteText then
-    local ok, size = pcall(ui.measureDWriteText, text, TITLE_SIZE)
-    if ok and size and size.x > 0 then return math.ceil(size.x) end
-  end
-  return fallback
-end
+  local widthA, widthB = K.measure('Clipping', 36), K.measure('Point', 36)
+  local x = center - (widthA + widthB) / 2
+  K.text('Clipping', x, 66, 36, C.text)
+  K.text('Point', x + widthA, 66, 36, C.accentHi)
 
-local function faded(color, alpha)
-  return rgbm(color.r, color.g, color.b, color.mult * alpha)
-end
+  -- "Pulsa [M] para abrir el menu": la tecla se dibuja como tal en medio de la frase.
+  local key = core.state.settings.toggleKeyName
+  local before, after = I18N.get('welcome.key'):match('^(.-)%s*%%s%s*(.*)$')
+  local beforeW, keyW, afterW = K.measure(before, 17), K.keyWidth(key, 26), K.measure(after, 17)
+  x = center - (beforeW + keyW + afterW + 16) / 2
+  K.text(before, x, 115, 17, C.text)
+  K.key(key, x + beforeW + 8, 115)
+  K.text(after, x + beforeW + keyW + 16, 115, 17, C.text)
 
--- Titulo "ClippingPoint" centrado, igual que la cabecera del menu.
-local function title(alpha)
-  if not titleWidthA then
-    titleWidthA = measureTitle(TITLE_A, 136)
-    titleWidthB = measureTitle(TITLE_B, 86)
-  end
-  local rowHeight = 42
-  if not ui.dwriteTextAligned then
-    T.bigText(TITLE_A .. TITLE_B, TITLE_SIZE, faded(C.accentHi, alpha))
-    return
-  end
-  local leftSpace = math.max(0, (ui.availableSpaceX() - titleWidthA - titleWidthB) / 2)
-  if leftSpace > 0 then ui.indent(leftSpace) end
-  ui.dwriteTextAligned(TITLE_A, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
-      vec2(titleWidthA, rowHeight), false, faded(C.text, alpha))
-  ui.sameLine(0, 0)
-  ui.dwriteTextAligned(TITLE_B, TITLE_SIZE, ui.Alignment.Start, ui.Alignment.Center,
-      vec2(titleWidthB, rowHeight), false, faded(C.accentHi, alpha))
-  if leftSpace > 0 then ui.unindent(leftSpace) end
-end
-
-local function centeredText(text, color)
-  local x = math.max(0, (ui.availableSpaceX() - T.textWidth(text)) / 2)
-  if x > 0 then ui.indent(x) end
-  ui.textColored(text, color)
-  if x > 0 then ui.unindent(x) end
+  K.textCenter(I18N.get('welcome.note'), center, 148, 13, C.dim, nil, WIDTH - 40)
 end
 
 function M.draw()
@@ -6313,35 +6810,11 @@ function M.draw()
     if alpha <= 0 then done = true return end
   end
 
-  local sw, sh = screenSize()
-  local position = vec2(math.max(0, (sw - WIDTH) / 2), math.max(0, (sh - height) / 2))
-  local key = core.state.settings.toggleKeyName
-
-  ui.pushStyleColor(ui.StyleColor.WindowBg, faded(C.bg, alpha))
-  ui.pushStyleColor(ui.StyleColor.Border, faded(C.accent, alpha))
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 16)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(18, 14))
-  ui.toolWindow('clippingpoint/welcome', position, vec2(WIDTH, height), false, false, function()
-    local greeting = I18N.get('welcome.title')
-    if ui.dwriteTextAligned then
-      ui.dwriteTextAligned(greeting, GREETING_SIZE, ui.Alignment.Center, ui.Alignment.Center,
-          vec2(ui.availableSpaceX(), 30), false, faded(C.dim, alpha))
-    else
-      ui.pushFont(ui.Font.Title)
-      centeredText(greeting, faded(C.dim, alpha))
-      ui.popFont()
-    end
-    title(alpha)
-    local p, w = ui.getCursor(), ui.availableSpaceX()
-    ui.drawRectFilled(p, p + vec2(w, 2), faded(C.accent, alpha), 1)
-    ui.dummy(vec2(0, 8))
-    ui.pushFont(ui.Font.Title)
-    centeredText(I18N.get('welcome.key', key), faded(C.text, alpha))
-    ui.popFont()
-    height = math.max(120, math.min(320, ui.getCursor().y + 14))
-  end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
+  local sw, sh = K.screenSize()
+  K.setFade(alpha)
+  K.window('clippingpoint/welcome', math.max(0, (sw - WIDTH) / 2), math.max(0, (sh - HEIGHT) / 2), WIDTH, HEIGHT,
+      { passive = true }, content)
+  K.setFade(1)
 end
 
 return M
@@ -6360,6 +6833,7 @@ local layouts = import('features/layouts')
 local ghost = import('features/ghost')
 local spectate = import('features/spectate')
 local competition = import('features/competition')
+local kit = import('ui/kit')
 local menu = import('ui/menu')
 local voteWindow = import('ui/vote_window')
 local changeNotice = import('ui/change_notice')
@@ -6387,7 +6861,7 @@ function script.update(dt)
   end
   teleport.update(dt)
   mapvote.update(dt, core.state.open and core.state.tab == 'track')
-  car.update(dt, core.state.open and core.state.tab == 'car')
+  car.update(dt, core.state.open and core.state.tab == 'car' and core.state.carView == 'car')
   admin.update(dt, core.state.open and core.state.tab == 'admin')
   layouts.update(dt, core.state.open and core.state.tab == 'layouts')
   ghost.update(dt, core.state.open and core.state.tab == 'ghost')
@@ -6411,17 +6885,20 @@ function script.drawUI(dt)
     -- Escribiendo en el menu o en el chat la tecla no abre ni cierra el menu.
     core.state.open = not core.state.open
   end
+  kit.beginFrame()
+  core.state.typing = false -- lo vuelve a poner el campo que se este editando (ui/kit, input)
   if core.state.open then menu.drawWindow() end
   welcome.draw() -- bienvenida al entrar (una vez por sesion)
+  -- Los avisos se apilan en este orden (ver kit.placeCenter y kit.placeRight).
   voteWindow.draw()
-  changeNotice.draw()
   ghostHud.draw()
+  adminWarning.draw()
+  changeNotice.draw()
   ghostConfirm.draw()
   spectateHud.draw()
   compJudge.draw()
   compOverlay.draw()
-  adminPlayers.draw() -- despues de compJudge, que reinicia core.state.typing
-  adminWarning.draw() -- despues de changeNotice, para colocarse debajo
+  adminPlayers.draw()
   adminConfirm.draw() -- lo ultimo: ventana modal por encima de todo
 end
 end

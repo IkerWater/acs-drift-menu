@@ -2,47 +2,31 @@
 -- Se ve aunque el menu este cerrado (la grabacion se puede parar con la tecla).
 local ghost = import('features/ghost')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
+local WIDTH, HEIGHT = 420, 122
 
 function M.draw()
   local pending = ghost.data.pending
   if not pending then return end
-
-  local screenWidth, screenHeight = screenSize()
-  local width, height = 360, 150
-  local position = vec2(math.max(0, (screenWidth - width) / 2), math.max(0, (screenHeight - height) / 2))
-
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow('clippingpoint/ghost_confirm', position, vec2(width, height), false, true, function()
-    sectionTitle(I18N.get('ghost.confirm_title'), C.accentHi)
-    smallText(I18N.get('ghost.confirm_text', ghost.formatTime(pending.seconds)), C.text)
-    ui.dummy(vec2(0, 6))
-
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('ghost.confirm_save') .. '##ghost_confirm_save', vec2(w, 36), true) then
+  local x, y = K.placeCenter(WIDTH, HEIGHT)
+  K.window('clippingpoint/ghost_confirm', x, y, WIDTH, HEIGHT, nil, function()
+    K.edge(HEIGHT, C.accent)
+    K.text(I18N.get('ghost.confirm_title'), 22, 28, 19, C.text, K.SEMIBOLD, WIDTH - 120)
+    K.textRight(ghost.formatTime(pending.seconds), WIDTH - 18, 28, 26, C.text, K.BOLD)
+    K.text(I18N.get('ghost.confirm_text'), 22, 54, 13, C.dim, nil, WIDTH - 40)
+    local half = (WIDTH - 50) / 2
+    if K.button('ghost_confirm_save', I18N.get('ghost.confirm_save'), 22, 72, half, 36, { kind = 'primary' }) then
       ghost.savePending()
     end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('ghost.confirm_discard') .. '##ghost_confirm_discard', vec2(w, 36), false) then
+    if K.button('ghost_confirm_discard', I18N.get('ghost.confirm_discard'), 32 + half, 72, half, 36) then
       ghost.discardPending()
     end
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M

@@ -1,236 +1,186 @@
--- Pestana: votacion de mapa.
+-- Pestana: circuito. Elegir uno y proponerlo, o votar la propuesta que haya en marcha.
 local mv = import('features/mapvote')
+local voteCard = import('ui/vote_card')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton, drawProgress =
-  T.C, T.smallText, T.sectionTitle, T.styledButton, T.drawProgress
+local C = T.C
 
 local mapvote = mv.data
-mapvote.expanded = mapvote.expanded or {}   -- [track id] = true si el desplegable esta abierto
+mapvote.expanded = mapvote.expanded or {}   -- [carpeta del circuito] = true si esta desplegado
 
--- Agrupa las entradas (una por layout) por circuito. Se recalcula solo cuando cambia la lista.
-local groupsCache, groupsSource = nil, nil
+local ROW_H, SUB_H, GAP, INDENT = 40, 36, 4, 26
+local MAX_GROUPS = 150
 
-local function trim(s)
-  return (s:gsub('^%s+', ''):gsub('%s+$', ''))
+local function failed() return mapvote.tracksState == 'error' or mapvote.statusError ~= nil end
+local function changing() return mapvote.status and mapvote.status.changing end
+local function voting() return mapvote.status and mapvote.status.active and mapvote.status.proposal end
+
+local function currentName()
+  local current = mapvote.status and mapvote.status.current
+  return current and mv.cleanName(current.name) or nil
 end
 
--- Prefijo comun de todos los nombres, cortado en un limite de palabra
-local function commonPrefix(names)
-  local prefix = names[1] or ''
-  for i = 2, #names do
-    local n, j = names[i], 0
-    while j < #prefix and j < #n and prefix:byte(j + 1) == n:byte(j + 1) do j = j + 1 end
-    prefix = prefix:sub(1, j)
-  end
-  if #prefix < #(names[1] or '') then
-    prefix = prefix:match('^(.*[%s%-%[%(])') or ''
-  end
-  return trim((prefix:gsub('[%s%-%[%(]+$', '')))
+local function isCurrent(entry)
+  local current = mapvote.status and mapvote.status.current
+  return current ~= nil and entry.track == current.track and entry.layout == current.layout
 end
 
--- Nombre corto del layout dentro de su grupo ("Ebisu - North" -> "North")
-local function layoutLabel(entry, groupName)
-  local name = entry.name or ''
-  if entry.layout == '' then return I18N.get('track.default_layout') end
-  if groupName ~= '' and name:lower():sub(1, #groupName) == groupName:lower() then
-    local rest = trim(name:sub(#groupName + 1):gsub('^[%s%-:]+', ''))
-    rest = rest:match('^%[(.*)%]$') or rest
-    if rest ~= '' then return rest end
-  end
-  return name
-end
+local function layoutName(entry) return entry.label or I18N.get('track.default_layout') end
 
-local function buildGroups(tracks)
-  local byTrack, list = {}, {}
-  for _, e in ipairs(tracks) do
-    local key = e.track or e.name
-    local g = byTrack[key]
-    if not g then
-      g = { key = key, entries = {} }
-      byTrack[key] = g
-      list[#list + 1] = g
-    end
-    g.entries[#g.entries + 1] = e
-  end
-  for _, g in ipairs(list) do
-    local name
-    for _, e in ipairs(g.entries) do
-      if e.layout == '' then name = e.name break end
-    end
-    if not name and #g.entries > 1 then
-      local names = {}
-      for i, e in ipairs(g.entries) do names[i] = e.name or '' end
-      name = commonPrefix(names)
-      if #name < 3 then name = nil end
-    end
-    g.name = name or (#g.entries == 1 and g.entries[1].name) or tostring(g.key)
-    g.lname = string.lower(g.name)
-    for _, e in ipairs(g.entries) do
-      e.label = layoutLabel(e, g.name)
-      e.lname = string.lower(e.name or '')
-    end
-    -- La entrada por defecto primero, el resto en orden alfabetico
-    table.sort(g.entries, function(a, b)
-      if (a.layout == '') ~= (b.layout == '') then return a.layout == '' end
-      return string.lower(a.label) < string.lower(b.label)
-    end)
-  end
-  table.sort(list, function(a, b) return a.lname < b.lname end)
-  return list
-end
-
-local function getGroups()
-  if groupsSource ~= mapvote.tracks then
-    groupsSource = mapvote.tracks
-    groupsCache = buildGroups(mapvote.tracks or {})
-  end
-  return groupsCache or {}
-end
-
--- Cabecera del desplegable: boton con flecha a la izquierda y numero de layouts
-local function groupHeader(g, open, containsSelected)
-  local p = ui.getCursor()
-  local label = string.format('%s  (%d)##grp_%s', g.name, #g.entries, tostring(g.key))
-  local pressed = styledButton(label, vec2(-0.1, 28), containsSelected and not open)
-  local cx, cy, s = p.x + 14, p.y + 14, 4.5
-  pcall(function()
-    if open then
-      ui.drawTriangleFilled(vec2(cx - s, cy - s * 0.6), vec2(cx + s, cy - s * 0.6), vec2(cx, cy + s * 0.7), C.text)
-    else
-      ui.drawTriangleFilled(vec2(cx - s * 0.6, cy - s), vec2(cx - s * 0.6, cy + s), vec2(cx + s * 0.7, cy), C.text)
-    end
-  end)
-  return pressed
-end
-
-local function entryButton(e, label)
-  if styledButton(label .. '##map_' .. e.id, vec2(-0.1, 28), mapvote.selected == e.id) then
-    mapvote.selected = e.id
-  end
-end
-
-return function()
-  if mapvote.tracksState == 'error' or mapvote.statusError then
-    sectionTitle(I18N.get('tab.track'), C.accentHi)
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then mv.retry() end
-    return
-  end
-
-  local st = mapvote.status
-
-  sectionTitle(I18N.get('track.current'), C.accentHi)
-  if st and st.current then
-    ui.pushFont(ui.Font.Small)
-    ui.textWrapped(st.current.name)
-    ui.popFont()
-  else
-    smallText(I18N.get('common.loading'))
-  end
-
-  -- Cambio aprobado: cuenta atras
-  if st and st.changing then
-    sectionTitle(I18N.get(st.changeKind == 'preset' and 'track.changing_preset' or 'track.changing'), C.accentHi)
-    smallText(I18N.get('track.restart', st.changeInSeconds or 0), C.accentHi)
-    return
-  end
-
-  -- Votacion en curso
-  if st and st.active and st.proposal then
-    sectionTitle(I18N.get('track.vote_active'), C.accentHi)
-    ui.pushFont(ui.Font.Small)
-    ui.textWrapped(st.proposal.name)
-    ui.popFont()
-    smallText(I18N.get('track.proposer', tostring(st.proposer or '?')))
-    smallText(I18N.get('track.votes', st.yes, st.needed, st.connectedAtStart))
-    smallText(I18N.get('track.time_left', st.secondsLeft))
-    ui.dummy(vec2(0, 4))
-    drawProgress(st.yes / math.max(1, st.needed))
-
-    local voted = mapvote.myVoteFor == st.proposal.id
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('track.yes'), vec2(w, 36), voted and mapvote.myVote == true) then mv.castVote(true) end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('track.no'), vec2(w, 36), voted and mapvote.myVote == false) then mv.castVote(false) end
-    return
-  end
-
-  -- Sin votacion: elegir mapa y proponer
-  local cooldown = st and st.cooldownLeft or 0
-  sectionTitle(I18N.get('track.propose_title'), C.accentHi)
-  if cooldown > 0 then
-    smallText(I18N.get('track.cooldown', cooldown), C.accentHi)
-  end
-
-  if mapvote.tracksState == 'loading' then
-    smallText(I18N.get('track.loading_list'))
-  end
-
-  ui.setNextItemWidth(ui.availableSpaceX())
-  mapvote.filter = ui.inputText('##mapfilter', mapvote.filter)
-  if mapvote.filter == '' then smallText(I18N.get('track.filter_hint')) end
-  ui.dummy(vec2(0, 4))
-
-  local needle = string.lower(mapvote.filter or '')
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  local listHeight = math.max(120, ui.availableSpaceY() - 160)
-  ui.childWindow('cp_map_list', vec2(-0.1, listHeight), false, function()
-    local shown, limited = 0, false
-    for _, g in ipairs(getGroups()) do
-      -- Con filtro: si coincide el circuito se ven todos sus layouts; si no, solo los que coinciden
-      local groupMatch = needle == '' or string.find(g.lname, needle, 1, true) ~= nil
-      local visible = {}
-      for _, e in ipairs(g.entries) do
-        if groupMatch or string.find(e.lname, needle, 1, true) then visible[#visible + 1] = e end
-      end
-
-      if #visible > 0 then
-        shown = shown + 1
-        if shown > 150 then limited = true break end
-
-        if #g.entries == 1 then
-          entryButton(g.entries[1], g.entries[1].name)
-        else
-          local containsSelected = false
-          for _, e in ipairs(g.entries) do
-            if e.id == mapvote.selected then containsSelected = true break end
-          end
-          -- Al filtrar por layout el grupo se abre solo para mostrar las coincidencias
-          local forced = needle ~= '' and not groupMatch
-          local open = forced or mapvote.expanded[g.key] == true
-          if groupHeader(g, open, containsSelected) and not forced then
-            mapvote.expanded[g.key] = not open
-            open = not open
-          end
-          if open then
-            ui.indent(16)
-            for _, e in ipairs(visible) do entryButton(e, e.label) end
-            ui.unindent(16)
-            ui.dummy(vec2(0, 2))
-          end
-        end
-      end
-    end
-    if limited then smallText(I18N.get('track.more_results')) end
-    if shown == 0 then smallText(I18N.get('track.no_results')) end
-  end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-
-  ui.dummy(vec2(0, 8))
-  local entry
+local function selectedEntry()
   for _, e in ipairs(mapvote.tracks) do
-    if e.id == mapvote.selected then entry = e break end
+    if e.id == mapvote.selected then return e end
   end
-  local isCurrent = entry and st and st.current
-      and entry.track == st.current.track and entry.layout == st.current.layout
-  local canPropose = entry ~= nil and cooldown <= 0 and not isCurrent
-
-  if styledButton(I18N.get('track.propose'), vec2(-0.1, 38), true, not canPropose) then mv.propose(entry) end
-  if isCurrent then smallText(I18N.get('track.already_current')) end
-  ui.dummy(vec2(0, 4))
-  if styledButton(I18N.get('track.reload'), vec2(-0.1, 26), false) then mv.loadTracks() end
 end
+
+-- Filas a mostrar segun el filtro y los circuitos desplegados: { group, open, forced } o { entry }.
+-- Con filtro, si coincide el circuito se ven todos sus trazados; si no, solo los que coinciden.
+local function visibleRows()
+  local rows, groups = {}, 0
+  local needle = string.lower(mapvote.filter or '')
+  for _, g in ipairs(mv.groups()) do
+    local groupMatch = needle == '' or g.lname:find(needle, 1, true) ~= nil
+    local entries = {}
+    for _, e in ipairs(g.entries) do
+      if groupMatch or e.lname:find(needle, 1, true) then entries[#entries + 1] = e end
+    end
+    if #entries > 0 then
+      groups = groups + 1
+      if groups > MAX_GROUPS then return rows, true end
+      local forced = #g.entries > 1 and needle ~= '' and not groupMatch
+      local open = #g.entries > 1 and (forced or mapvote.expanded[g.key] == true)
+      rows[#rows + 1] = { group = g, open = open, forced = forced }
+      if open then
+        for _, e in ipairs(entries) do rows[#rows + 1] = { entry = e } end
+      end
+    end
+  end
+  return rows, false
+end
+
+local function drawGroup(row, y, w)
+  local g = row.group
+  local single = #g.entries == 1 and g.entries[1] or nil
+  local containsSelected = false
+  for _, e in ipairs(g.entries) do
+    if e.id == mapvote.selected then containsSelected = true end
+  end
+  local selected = containsSelected and not row.open
+  local cy = y + ROW_H / 2
+  if K.row('group_' .. tostring(g.key), 0, y, w, ROW_H, selected) then
+    if single then
+      mapvote.selected = single.id
+    elseif not row.forced then
+      mapvote.expanded[g.key] = not row.open
+    end
+  end
+  local right = w - 12
+  if single then
+    if selected then K.icon('check', right - 8, cy, 16) right = right - 26 end
+  else
+    K.icon(row.open and 'down' or 'right', right - 8, cy, 14)
+    right = right - 28
+  end
+  if single and isCurrent(single) then
+    right = K.pill(I18N.get('track.here'), right, cy) - 10
+  else
+    right = right - K.textRight(I18N.get(single and 'track.layout_count_one' or 'track.layout_count', #g.entries), right, cy, 13, C.dim) - 10
+  end
+  K.text(g.name, 12, cy, 15, C.text, K.SEMIBOLD, right - 12)
+end
+
+local function drawEntry(entry, y, w)
+  local selected = entry.id == mapvote.selected
+  local cy = y + SUB_H / 2
+  if K.row('entry_' .. entry.id, INDENT, y, w - INDENT, SUB_H, selected) then mapvote.selected = entry.id end
+  local right = w - 12
+  if selected then K.icon('check', right - 8, cy, 16) right = right - 26 end
+  if isCurrent(entry) then right = K.pill(I18N.get('track.here'), right, cy) - 10 end
+  K.text(layoutName(entry), INDENT + 12, cy, 15, C.text, nil, right - INDENT - 12)
+end
+
+local function drawPicker(x, y, w, bottom)
+  y = K.heading(I18N.get('track.propose_title'), I18N.get('track.propose_hint'), x, y, w) + 12
+  mapvote.filter = K.input('track_filter', mapvote.filter, x, y, w - 46, 36,
+      { icon = 'search', hint = I18N.get('track.filter_hint') })
+  if K.button('track_reload', '', x + w - 36, y, 36, 36, { icon = 'refresh', tooltip = I18N.get('common.reload') }) then
+    mv.loadTracks()
+  end
+  y = y + 48
+
+  local rows, limited = visibleRows()
+  if #rows == 0 then
+    K.text(I18N.get(mapvote.tracksState == 'ok' and 'common.no_results' or 'track.loading_list'), x + 2, y + 14, 15, C.dim)
+    return bottom
+  end
+  local contentHeight = limited and 24 or -GAP
+  for _, row in ipairs(rows) do contentHeight = contentHeight + (row.group and ROW_H or SUB_H) + GAP end
+  K.list('cp_track_list', x, y, w, bottom - y, contentHeight, function(width)
+    local rowY = 0
+    for _, row in ipairs(rows) do
+      if row.group then
+        drawGroup(row, rowY, width)
+        rowY = rowY + ROW_H + GAP
+      else
+        drawEntry(row.entry, rowY, width)
+        rowY = rowY + SUB_H + GAP
+      end
+    end
+    if limited then K.text(I18N.get('track.more_results'), 2, rowY + 10, 13, C.dim) end
+  end)
+  return bottom
+end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  if failed() then
+    y = K.heading(I18N.get('tab.track'), nil, x, y, w) + 12
+    local lower, retry = K.notice('track_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then mv.retry() end
+    return lower
+  end
+
+  local name = currentName()
+  local here = name and I18N.get('track.you_are_at', name) or I18N.get('common.loading')
+  if changing() then
+    local preset = mapvote.status.changeKind == 'preset'
+    y = K.heading(I18N.get(preset and 'track.changing_preset' or 'track.changing'), here, x, y, w) + 12
+    return (K.notice('track_changing', I18N.get('track.restart', mapvote.status.changeInSeconds or 0), nil, x, y, w))
+  elseif voting() then
+    y = K.heading(I18N.get('track.vote_active'), here, x, y, w) + 12
+    local height = voteCard.height(w - 32, true) + 32
+    K.card(x, y, w, height)
+    voteCard.draw('tab_vote', x + 16, y + 16, w - 32, true)
+    y = y + height + 12
+    return y + K.wrap(I18N.get('track.wait_vote'), x, y, w, 13, C.dim)
+  end
+  return drawPicker(x, y, w, y + h)
+end
+
+function M.hasBar() return not failed() and not changing() and not voting() end
+
+function M.bar(x, cy, w)
+  local entry = selectedEntry()
+  local cooldown = mapvote.status and mapvote.status.cooldownLeft or 0
+  local title, note = I18N.get('track.pick'), I18N.get('track.restart_note')
+  if entry then
+    local several = false
+    for _, g in ipairs(mv.groups()) do
+      if g.name == entry.groupName and #g.entries > 1 then several = true end
+    end
+    title = several and (entry.groupName .. ', ' .. layoutName(entry)) or mv.cleanName(entry.name)
+  end
+  if cooldown > 0 then
+    note = I18N.get('track.cooldown', cooldown)
+  elseif entry and isCurrent(entry) then
+    note = I18N.get('track.already_current')
+  end
+  local pressed, left = K.buttonRight('track_propose', I18N.get('track.propose'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not entry or cooldown > 0 or isCurrent(entry) })
+  K.pair(title, note, x, cy, left - x - 12)
+  if pressed then mv.propose(entry) end
+end
+
+return M

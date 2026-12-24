@@ -9,6 +9,7 @@ local layouts = import('features/layouts')
 local ghost = import('features/ghost')
 local spectate = import('features/spectate')
 local competition = import('features/competition')
+local kit = import('ui/kit')
 local menu = import('ui/menu')
 local voteWindow = import('ui/vote_window')
 local changeNotice = import('ui/change_notice')
@@ -36,7 +37,7 @@ function script.update(dt)
   end
   teleport.update(dt)
   mapvote.update(dt, core.state.open and core.state.tab == 'track')
-  car.update(dt, core.state.open and core.state.tab == 'car')
+  car.update(dt, core.state.open and core.state.tab == 'car' and core.state.carView == 'car')
   admin.update(dt, core.state.open and core.state.tab == 'admin')
   layouts.update(dt, core.state.open and core.state.tab == 'layouts')
   ghost.update(dt, core.state.open and core.state.tab == 'ghost')
@@ -60,16 +61,19 @@ function script.drawUI(dt)
     -- Escribiendo en el menu o en el chat la tecla no abre ni cierra el menu.
     core.state.open = not core.state.open
   end
+  kit.beginFrame()
+  core.state.typing = false -- lo vuelve a poner el campo que se este editando (ui/kit, input)
   if core.state.open then menu.drawWindow() end
   welcome.draw() -- bienvenida al entrar (una vez por sesion)
+  -- Los avisos se apilan en este orden (ver kit.placeCenter y kit.placeRight).
   voteWindow.draw()
-  changeNotice.draw()
   ghostHud.draw()
+  adminWarning.draw()
+  changeNotice.draw()
   ghostConfirm.draw()
   spectateHud.draw()
   compJudge.draw()
   compOverlay.draw()
-  adminPlayers.draw() -- despues de compJudge, que reinicia core.state.typing
-  adminWarning.draw() -- despues de changeNotice, para colocarse debajo
+  adminPlayers.draw()
   adminConfirm.draw() -- lo ultimo: ventana modal por encima de todo
 end

@@ -1,169 +1,133 @@
 -- Ventanas de la competicion que ve cualquier jugador aunque el menu este cerrado:
--- invitacion (unirse / rechazar), avisos de las decisiones del juez, semaforo de salida y podio.
+-- invitacion (participar / ahora no), avisos de las decisiones del juez, semaforo de salida y podio.
 local comp = import('features/competition')
-local mapvote = import('features/mapvote')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local M = {}
 local data = comp.data
 
-local LIGHT_OFF = rgbm(0.18, 0.05, 0.05, 1)
-local LIGHT_RED = rgbm(1.00, 0.15, 0.12, 1)
-local LIGHT_GO = rgbm(0.25, 0.95, 0.40, 1)
-local MEDALS = {
-  rgbm(1.00, 0.80, 0.20, 1), -- oro
-  rgbm(0.80, 0.82, 0.86, 1), -- plata
-  rgbm(0.80, 0.50, 0.25, 1), -- bronce
-}
-
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
-
-local function window(id, pos, size, border, bg, fn)
-  ui.pushStyleColor(ui.StyleColor.WindowBg, bg or C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, border or C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(14, 10))
-  ui.toolWindow(id, pos, size, false, true, fn)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
-end
-
-local function centeredText(text, width, y, color, size)
-  if size and ui.dwriteTextAligned then
-    ui.setCursor(vec2(0, y))
-    ui.dwriteTextAligned(text, size, ui.Alignment.Center, ui.Alignment.Center, vec2(width, size * 1.4), false, color)
-    return
-  end
-  ui.setCursor(vec2((width - T.textWidth(text)) / 2, y))
-  ui.textColored(text, color)
-end
-
 -- ------------------------------------------------------------------ invitacion
-local function drawInvite(sw)
+local INVITE_W = 440
+
+local function drawInvite()
   if not comp.showInvite() then return end
-  local width, height, margin = 370, 150, 32
-  -- Debajo de la votacion de circuito si hay una abierta (misma esquina).
-  local status = mapvote.data.status
-  local top = margin + ((status and status.active) and 200 or 0)
-  window('clippingpoint/comp_invite', vec2(math.max(margin, sw - width - margin), top), vec2(width, height), nil, nil, function()
-    sectionTitle(I18N.get('comp.invite_title'), C.accentHi)
-    smallText(I18N.get('comp.invite_text', comp.judgeName()), C.text)
-    ui.dummy(vec2(0, 6))
-    local w = (ui.availableSpaceX() - 6) / 2
-    if styledButton(I18N.get('comp.join') .. '##invite_join', vec2(w, 34), true, comp.busy()) then comp.join() end
-    ui.sameLine(0, 6)
-    if styledButton(I18N.get('comp.decline') .. '##invite_decline', vec2(w, 34), false, comp.busy()) then comp.decline() end
+  local text = I18N.get('comp.invite_text', comp.judgeName())
+  local textH = K.wrapHeight(text, INVITE_W - 40, 15)
+  local height = 108 + textH
+  local x, y = K.placeRight(INVITE_W, height)
+  K.window('clippingpoint/comp_invite', x, y, INVITE_W, height, nil, function()
+    K.edge(height, C.accent)
+    K.text(I18N.get('comp.invite_title'), 22, 27, 19, C.text, K.SEMIBOLD, INVITE_W - 40)
+    K.wrap(text, 22, 44, INVITE_W - 40, 15, C.dim)
+    local half, top = (INVITE_W - 50) / 2, 58 + textH
+    if K.button('invite_join', I18N.get('comp.join'), 22, top, half, 36, { kind = 'primary', disabled = comp.busy() }) then comp.join() end
+    if K.button('invite_decline', I18N.get('comp.decline'), 32 + half, top, half, 36, { disabled = comp.busy() }) then comp.decline() end
   end)
 end
 
 -- ------------------------------------------------------------------ avisos
 local NOTICE_W, NOTICE_H, NOTICE_GAP = 480, 40, 6
 
-local function drawNotices(sw)
+local function drawNotices()
   local list = data.notices
   if #list == 0 then return end
-  local height = #list * (NOTICE_H + NOTICE_GAP) - NOTICE_GAP + 20
-  local pos = vec2((sw - NOTICE_W) / 2, 24)
-  ui.pushStyleColor(ui.StyleColor.WindowBg, rgbm(0, 0, 0, 0))
-  ui.pushStyleColor(ui.StyleColor.Border, rgbm(0, 0, 0, 0))
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.toolWindow('clippingpoint/comp_notices', pos, vec2(NOTICE_W, height), false, true, function()
+  local height = #list * (NOTICE_H + NOTICE_GAP) - NOTICE_GAP
+  local x, y = K.placeCenter(NOTICE_W, height)
+  local clear = rgbm(0, 0, 0, 0)
+  K.window('clippingpoint/comp_notices', x, y, NOTICE_W, height, { bg = clear, border = clear, passive = true }, function()
     local now = os.clock()
     for n, item in ipairs(list) do
-      local y = (n - 1) * (NOTICE_H + NOTICE_GAP)
+      local top = (n - 1) * (NOTICE_H + NOTICE_GAP)
       -- Entra y sale con un fundido corto.
       local left = item.time - (now - item.at)
-      local fade = math.max(0, math.min(1, (now - item.at) / 0.2, left / 0.5))
-      local bg = rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.85) * fade)
-      local border = item.mine and C.accentHi or C.accent
-      ui.drawRectFilled(vec2(0, y), vec2(NOTICE_W, y + NOTICE_H), bg, 10)
-      ui.drawRect(vec2(0, y), vec2(NOTICE_W, y + NOTICE_H), rgbm(border.r, border.g, border.b, border.mult * fade), 10, nil, item.mine and 2 or 1)
-      -- Barra de acento a la izquierda, como las secciones del menu.
-      ui.drawRectFilled(vec2(0, y), vec2(5, y + NOTICE_H), rgbm(border.r, border.g, border.b, fade), 10)
-      local color = item.mine and C.accentHi or C.text
-      ui.pushClipRect(vec2(12, y), vec2(NOTICE_W - 10, y + NOTICE_H), true)
-      ui.setCursor(vec2(16, y + (NOTICE_H - 18) / 2))
-      ui.textColored(item.text, rgbm(color.r, color.g, color.b, fade))
-      ui.popClipRect()
+      K.setFade(math.max(0, math.min(1, (now - item.at) / 0.2, left / 0.5)))
+      K.rect(0, top, NOTICE_W, NOTICE_H, rgbm(C.bg.r, C.bg.g, C.bg.b, math.max(C.bg.mult, 0.85)), 10)
+      if item.mine then K.rect(0, top, NOTICE_W, NOTICE_H, C.accentStrong, 10) end
+      K.outline(0, top, NOTICE_W, NOTICE_H, item.mine and C.accentHi or C.border, 10, item.mine and 2 or 1)
+      K.text(item.text, 18, top + NOTICE_H / 2, 15, C.text, item.mine and K.SEMIBOLD or nil, NOTICE_W - 36)
     end
+    K.setFade(1)
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(2)
 end
 
 -- ------------------------------------------------------------------ semaforo
--- 1 s de "preparados" con las luces apagadas, una luz roja por segundo y GO en verde.
+-- 1 s de "preparados" con las luces apagadas, una luz roja por segundo y salida en verde.
+local LIGHTS_W, LIGHTS_H = 440, 192
+local LIGHT_OFF, LIGHT_RED, LIGHT_GO = T.hex('33191b'), T.hex('ff2b2b'), T.hex('40f266')
+
+-- "Lidera X" o "Persigue X" a partir de left. Devuelve la x final.
+local function drawRole(role, name, left)
+  left = left + K.text(role, left, 163, 17, C.dim) + 6
+  return left + K.text(name, left, 163, 17, C.text, K.SEMIBOLD, 130)
+end
+
 local function drawLights(sw, sh)
   local l = data.lights
   if not l then return end
-  local t = os.clock() - l.goAt -- negativo antes del GO
+  local t = os.clock() - l.goAt -- negativo antes de la salida
   if t < -4 then return end
-  local width, height = 360, 150
-  local pos = vec2((sw - width) / 2, sh * 0.22)
   local go = t >= 0
-  window('clippingpoint/comp_lights', pos, vec2(width, height), go and LIGHT_GO or C.accent, nil, function()
-    local title
-    if go then
-      title = I18N.get('comp.lights_go')
-    elseif t < -3 then
-      title = I18N.get('comp.lights_ready')
-    else
-      title = tostring(math.ceil(-t))
-    end
-    local r, gap = 22, 30
-    local cy = 50
-    local total = 3 * r * 2 + 2 * gap
-    local x0 = (width - total) / 2 + r
+  K.window('clippingpoint/comp_lights', (sw - LIGHTS_W) / 2, sh * 0.185, LIGHTS_W, LIGHTS_H,
+      { border = go and LIGHT_GO or C.border, passive = true }, function()
+    local center = LIGHTS_W / 2
     for n = 1, 3 do
-      local on = go or t >= -3 + (n - 1)
-      local color = go and LIGHT_GO or (on and LIGHT_RED or LIGHT_OFF)
-      ui.drawCircleFilled(vec2(x0 + (n - 1) * (2 * r + gap), cy), r, color, 32)
+      local on = t >= -3 + (n - 1)
+      ui.drawCircleFilled(vec2(center + (n - 2) * 90, 52), 32, go and LIGHT_GO or (on and LIGHT_RED or LIGHT_OFF), 48)
     end
-    centeredText(title, width, 92, go and LIGHT_GO or C.text, 30)
-    local who = comp.name(l.a)
-    if l.b ~= 0 then who = who .. '  ·  ' .. comp.name(l.b) end
-    centeredText(who, width, 128, C.dim)
+    local title = tostring(math.ceil(-t))
+    if go then title = I18N.get('comp.lights_go') elseif t < -3 then title = I18N.get('comp.lights_ready') end
+    K.textCenter(title, center, 119, 44, go and LIGHT_GO or C.text, K.BOLD, LIGHTS_W - 40)
+
+    local first = K.fit(comp.name(l.a), 130, 17, K.SEMIBOLD)
+    if l.b == 0 then
+      K.textCenter(first, center, 163, 17, C.text, K.SEMIBOLD)
+      return
+    end
+    local second = K.fit(comp.name(l.b), 130, 17, K.SEMIBOLD)
+    local leads, chases = I18N.get('comp.leads'), I18N.get('comp.chases')
+    local total = K.measure(leads, 17) + K.measure(first, 17, K.SEMIBOLD) + K.measure(chases, 17)
+        + K.measure(second, 17, K.SEMIBOLD) + 12 + 18
+    drawRole(chases, second, drawRole(leads, first, center - total / 2) + 18)
   end)
 end
 
 -- ------------------------------------------------------------------ podio
+local PODIUM_W, PODIUM_H = 520, 226
+-- De izquierda a derecha: segundo, primero y tercero.
+local STEPS = {
+  { place = 2, height = 84, color = T.hex('ccd0d8') },
+  { place = 1, height = 120, color = T.hex('ffcc33') },
+  { place = 3, height = 60, color = T.hex('cc8040') },
+}
+
 local function drawPodium(sw, sh)
   if not comp.podiumVisible() then return end
   local podium = data.state and data.state.bracket and data.state.bracket.podium or {}
   if #podium == 0 then return end
-  local width, height = 420, 210
-  window('clippingpoint/comp_podium', vec2((sw - width) / 2, sh * 0.18), vec2(width, height), C.accentHi, nil, function()
-    centeredText(I18N.get('comp.podium_title'), width, 8, C.accentHi, 26)
-    for n = 1, 3 do
-      local id = podium[n]
+  K.window('clippingpoint/comp_podium', (sw - PODIUM_W) / 2, sh * 0.15, PODIUM_W, PODIUM_H, { passive = true }, function()
+    K.textCenter(I18N.get('comp.podium_title'), PODIUM_W / 2, 32, 24, C.text, K.SEMIBOLD)
+    local width = (PODIUM_W - 68) / 3
+    for n, step in ipairs(STEPS) do
+      local id = podium[step.place]
       if id and id ~= 0 then
-        local y = 56 + (n - 1) * 46
-        ui.drawCircleFilled(vec2(60, y + 16), 15, MEDALS[n], 24)
-        ui.setCursor(vec2(55, y + 7))
-        ui.textColored(tostring(n), rgbm(0.1, 0.1, 0.1, 1))
-        ui.setCursor(vec2(90, y + 4))
-        ui.pushFont(ui.Font.Title)
-        ui.textColored(comp.name(id), comp.isMe(id) and C.accentHi or C.text)
-        ui.popFont()
+        local x, top = 24 + (n - 1) * (width + 10), PODIUM_H - step.height
+        K.textCenter(comp.name(id), x + width / 2, top - 18, 17, comp.isMe(id) and C.accentHi or C.text, K.SEMIBOLD, width)
+        ui.drawRectFilled(vec2(x, top), vec2(x + width, PODIUM_H), step.color, 8, ui.CornerFlags and ui.CornerFlags.Top or nil)
+        K.textCenter(tostring(step.place), x + width / 2, top + 26, 32, C.capText, K.BOLD)
       end
     end
   end)
 end
 
 function M.draw()
-  local sw, sh = screenSize()
-  drawInvite(sw)
+  local sw, sh = K.screenSize()
+  drawInvite()
   drawLights(sw, sh)
   drawPodium(sw, sh)
-  drawNotices(sw)
+  drawNotices()
 end
 
 return M

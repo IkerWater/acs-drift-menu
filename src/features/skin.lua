@@ -1,4 +1,5 @@
 -- Skins locales: descubrimiento y aplicacion (solo cliente).
+local core = import('core')
 local I18N = import('i18n')
 local M = {}
 
@@ -14,7 +15,8 @@ M.state = {
   carID = nil,
   skins = {},
   selected = 1,
-  message = '',
+  applied = nil, -- id de la skin que lleva puesta el coche en este cliente
+  filter = '',
 }
 
 local function loadLocalSkins(carID)
@@ -72,16 +74,19 @@ function M.refresh()
   local st = M.state
   local carID = ac.getCarID(0)
 
+  -- Coche nuevo: lleva la skin oficial hasta que se aplique otra. Al recargar se conserva la aplicada.
+  if st.carID ~= carID then
+    st.applied = ac.getCarSkinID(0)
+    st.filter = ''
+  end
   st.carID = carID
   st.skins = loadLocalSkins(carID)
   st.selected = 1
-  st.message = ''
 
-  -- Seleccionar inicialmente la skin oficial del coche.
-  local currentSkinID = ac.getCarSkinID(0)
+  -- Seleccionar inicialmente la que lleva puesta.
 
   for i, skin in ipairs(st.skins) do
-    if skin.id == currentSkinID then
+    if skin.id == st.applied then
       st.selected = i
       break
     end
@@ -91,7 +96,7 @@ end
 function M.apply(skin)
   if type(skin) ~= 'table' or type(skin.id) ~= 'string'
       or type(skin.label) ~= 'string' then
-    M.state.message = I18N.get('skin.invalid')
+    core.notify(I18N.get('skin.invalid'))
     return false
   end
 
@@ -133,9 +138,10 @@ function M.apply(skin)
   end)
 
   if ok then
-    M.state.message = I18N.get('skin.local_applied', skin.label)
+    M.state.applied = skin.id
+    core.notify(I18N.get('skin.local_applied', skin.label))
   else
-    M.state.message = I18N.get('skin.apply_error', tostring(err))
+    core.notify(I18N.get('skin.apply_error', tostring(err)))
   end
   return ok
 end

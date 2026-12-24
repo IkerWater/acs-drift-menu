@@ -1,221 +1,172 @@
--- Ventana flotante del administrador: jugadores conectados con las acciones de cada uno (espectar,
--- advertir, expulsar y banear). Se abre desde la pestana Admin, se arrastra por la cabecera y sigue
--- visible con el menu cerrado.
+-- Ventana flotante del administrador: jugadores conectados. Al pulsar uno se despliegan sus acciones
+-- (espectar, advertir, expulsar y banear). Se abre desde la pestana Administrar, se arrastra por la
+-- cabecera y sigue visible con el menu cerrado.
 local core = import('core')
 local admin = import('features/admin')
 local players = import('features/players')
 local spectate = import('features/spectate')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, styledButton = T.C, T.styledButton
+local C = T.C
 
 local M = {}
 
-local WIDTH = 540
-local HEIGHT = 460
-local PAD = vec2(14, 10)
-local HEADER_H = 40      -- zona de arrastre (la cabecera, sin el boton de cerrar)
-local CLOSE_W = 30
-local STATUS_H = 24
-local ROW_H = 38
-local PANEL_H = 78       -- panel de la advertencia, bajo la fila del jugador
-local BTN_W, BTN_H, GAP = 34, 30, 6
-
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
+local WIDTH = 588
+local HEADER_H, PAD = 52, 18
+local ROW_H, GAP = 40, 4
+local OPEN_H, OPEN_WARN_H, NOTE_H = 86, 126, 30
+local MAX_LIST_H = 520
 
 -- Posicion en pixeles (esquina superior izquierda), guardada en CSP entre sesiones. Por defecto a la
 -- derecha: el panel del juez (que tambien es admin) sale a la izquierda.
-local DEFAULT_X = screenSize() - WIDTH - 24
-local stored = ac.storage({ posX = DEFAULT_X, posY = 90 }, 'clippingPoint.adminPlayers.')
-local function validNumber(v, default)
-  if type(v) ~= 'number' or v ~= v or v == math.huge or v == -math.huge then return default end
-  return v
+local DEFAULT_X = K.screenSize() - WIDTH - 32
+local stored = ac.storage({ posX = DEFAULT_X, posY = 120 }, 'clippingPoint.adminPlayers.')
+local window = { x = K.validNumber(stored.posX, DEFAULT_X), y = K.validNumber(stored.posY, 120), dragging = false }
+
+-- Jugador desplegado: { sessionID, name, warning = se elige el motivo de la advertencia, text }
+local open = nil
+
+local function isOpen(p)
+  return open ~= nil and open.sessionID == p.sessionID and open.name == p.name
 end
-local pos = vec2(validNumber(stored.posX, DEFAULT_X), validNumber(stored.posY, 90))
-local dragging = false
 
--- Fila con el panel de advertencia abierto: { sessionID, name, text }
-local warnPanel = nil
+local function rowHeight(p)
+  if not isOpen(p) then return ROW_H end
+  return open.warning and OPEN_WARN_H or OPEN_H
+end
 
--- Arrastre por la cabecera (mismo patron que ui/comp_judge.lua).
-local function updatePosition()
-  local sw, sh = screenSize()
-  local mouse = ui.mousePos()
-  local overHeader = mouse.x >= pos.x and mouse.x <= pos.x + WIDTH - CLOSE_W - PAD.x
-      and mouse.y >= pos.y and mouse.y <= pos.y + HEADER_H
-  if not dragging and overHeader and ui.mouseClicked(ui.MouseButton.Left) then dragging = true end
-  if dragging then
-    if ui.mouseDown(ui.MouseButton.Left) then
-      local delta = ui.mouseDelta()
-      pos.x, pos.y = pos.x + delta.x, pos.y + delta.y
-    else
-      dragging = false
-      stored.posX, stored.posY = pos.x, pos.y
-    end
+local function warn(p, reason, text)
+  if players.warn(p, reason, text) then
+    core.notify(I18N.get('players.warned', p.name))
+    open.warning, open.text = false, ''
   end
-  pos.x = math.max(0, math.min(math.max(0, sw - WIDTH), pos.x))
-  pos.y = math.max(0, math.min(math.max(0, sh - HEIGHT), pos.y))
 end
 
-local function panelOpen(p)
-  return warnPanel ~= nil and warnPanel.sessionID == p.sessionID and warnPanel.name == p.name
-end
-
--- Boton cuadrado con icono; letter es el respaldo si este CSP no tiene el icono.
-local function iconButton(id, at, icon, letter, tooltip, selected)
-  ui.setCursor(at)
-  local pressed = styledButton('##players_' .. id, vec2(BTN_W, BTN_H), selected)
-  if ui.itemHovered() then ui.setTooltip(tooltip) end
-  local center = at + vec2(BTN_W / 2, BTN_H / 2)
-  if not T.icon({ icon }, center, 18, C.text) then
-    ui.setCursor(center - vec2(T.textWidth(letter) / 2, 8))
-    ui.textColored(letter, C.text)
+-- Motivo de la advertencia: dos habituales y texto libre.
+local function drawReasons(p, y, w)
+  local x = 12
+  local id = p.sessionID
+  for _, reason in ipairs({ { players.REASON_BLOCKING, 'players.short_blocking' }, { players.REASON_BEHAVIOUR, 'players.short_behaviour' } }) do
+    local label = I18N.get(reason[2])
+    local width = K.buttonWidth(label, 30)
+    if K.button('reason_' .. reason[1] .. '_' .. id, label, x, y, width, 30, { kind = 'amber' }) then warn(p, reason[1]) end
+    x = x + width + 8
   end
-  return pressed
+  if not open.warning then return end
+  local ready = open.text:find('%S') ~= nil
+  local send, left = K.buttonRight('reason_send_' .. id, I18N.get('players.send'), w - 12, y, 30, { kind = 'amber', disabled = not ready })
+  local text, enter = K.input('reason_text_' .. id, open.text, x, y, left - x - 8, 30, { hint = I18N.get('players.custom_hint') })
+  open.text = text
+  if send or (enter and text:find('%S')) then warn(p, players.REASON_CUSTOM, text) end
 end
 
-local function drawRow(p, y, width)
-  local slot = p.sessionID
-  local buttons = p.isMe and 0 or (p.isGhost and 1 or 4)
-  local x = width - 8 - buttons * BTN_W - math.max(0, buttons - 1) * GAP
-  local by = y + (ROW_H - BTN_H) / 2
-
-  local label = p.name
-  if p.isMe then label = label .. '  (' .. I18N.get('players.you') .. ')' end
-  if p.car ~= '' then label = label .. '  ·  ' .. p.car end
-  ui.pushClipRect(vec2(10, y), vec2(x - 8, y + ROW_H), true)
-  ui.setCursor(vec2(10, y + (ROW_H - 18) / 2))
-  ui.textColored(label, C.text)
-  ui.popClipRect()
-
-  if p.isMe then return end
+local function drawActions(p, y, w)
+  local id = p.sessionID
   local watching = spectate.data.active and spectate.data.target == p.index
-  if iconButton('eye_' .. slot, vec2(x, by), 'Eye', 'o',
-      I18N.get(watching and 'players.unwatch' or 'players.watch'), watching) then
-    players.watch(p)
+  local actions = {
+    { 'watch', I18N.get(watching and 'players.unwatch' or 'players.watch'), { icon = 'eye' } },
+  }
+  if not p.isGhost then
+    actions[2] = { 'warn', I18N.get('players.warn'), { kind = 'amber', icon = 'warning', selected = open.warning } }
+    actions[3] = { 'kick', I18N.get('players.kick'), { kind = 'danger' } }
+    actions[4] = { 'ban', I18N.get('players.ban'), { kind = 'danger' } }
   end
-  if p.isGhost then return end
-
-  x = x + BTN_W + GAP
-  if iconButton('warn_' .. slot, vec2(x, by), 'Warning', '!', I18N.get('players.warn'), panelOpen(p)) then
-    warnPanel = not panelOpen(p) and { sessionID = slot, name = p.name, text = '' } or nil
-  end
-  x = x + BTN_W + GAP
-  if iconButton('kick_' .. slot, vec2(x, by), 'Kick', 'K', I18N.get('players.kick'), false) then
-    warnPanel = nil
-    players.ask('kick', p)
-  end
-  x = x + BTN_W + GAP
-  if iconButton('ban_' .. slot, vec2(x, by), 'Ban', 'B', I18N.get('players.ban'), false) then
-    warnPanel = nil
-    players.ask('ban', p)
-  end
-end
-
-local function drawWarnPanel(p, y, width)
-  local function warn(reason, text)
-    if players.warn(p, reason, text) then warnPanel = nil end
-  end
-  ui.drawRectFilled(vec2(6, y), vec2(width - 6, y + PANEL_H - 4), C.surface, 9)
-
-  local half = (width - 28 - GAP) / 2
-  ui.setCursor(vec2(14, y + 6))
-  if styledButton(I18N.get('players.reason_blocking') .. '##warn_blocking', vec2(half, 28), true) then
-    warn(players.REASON_BLOCKING)
-  end
-  ui.setCursor(vec2(14 + half + GAP, y + 6))
-  if styledButton(I18N.get('players.reason_behaviour') .. '##warn_behaviour', vec2(half, 28), true) then
-    warn(players.REASON_BEHAVIOUR)
-  end
-  if not warnPanel then return end
-
-  local sendW = 90
-  ui.setCursor(vec2(14, y + 42))
-  ui.setNextItemWidth(width - 28 - sendW - GAP)
-  ui.pushStyleColor(ui.StyleColor.FrameBg, C.surfaceHi)
-  ui.pushStyleVar(ui.StyleVar.FrameRounding, 7)
-  local text, _, enter = ui.inputText(I18N.get('players.custom_hint') .. '##warn_text', warnPanel.text,
-      (ui.InputTextFlags and ui.InputTextFlags.Placeholder) or 0)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-  warnPanel.text = text
-  -- Mientras se escribe, la tecla del menu no lo abre ni lo cierra.
-  local ok, active = pcall(ui.itemActive)
-  if ok and active then core.state.typing = true end
-
-  ui.setCursor(vec2(width - 14 - sendW, y + 40))
-  local pressed = styledButton(I18N.get('players.send') .. '##warn_send', vec2(sendW, 28), true,
-      not text:find('%S'))
-  if pressed or enter then warn(players.REASON_CUSTOM, text) end
-end
-
-local function content()
-  local list = players.list()
-
-  ui.setCursor(vec2(PAD.x, PAD.y + 6))
-  ui.textColored(string.upper(I18N.get('players.title', #list)), C.accentHi)
-  ui.setCursor(vec2(WIDTH - PAD.x - CLOSE_W, PAD.y))
-  if styledButton('x##players_close', vec2(CLOSE_W, 28), false) then admin.data.playersOpen = false end
-
-  ui.setCursor(vec2(PAD.x, PAD.y + 36))
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(0, 0))
-  ui.childWindow('cp_admin_players', vec2(WIDTH - PAD.x * 2, HEIGHT - PAD.y * 2 - 36 - STATUS_H), false, function()
-    local width = ui.availableSpaceX()
-    local y = 4
-    local panelDrawn = false
-    for _, p in ipairs(list) do
-      drawRow(p, y, width)
-      y = y + ROW_H
-      if panelOpen(p) then
-        panelDrawn = true
-        drawWarnPanel(p, y, width)
-        y = y + PANEL_H
+  local width = (w - 24 - 30) / 4
+  for n, a in ipairs(actions) do
+    local actionW = #actions == 1 and width * 1.5 or width
+    if K.button(a[1] .. '_' .. id, a[2], 12 + (n - 1) * (width + 10), y, actionW, 30, a[3]) then
+      if a[1] == 'watch' then
+        players.watch(p)
+      elseif a[1] == 'warn' then
+        open.warning = not open.warning
+      else
+        players.ask(a[1], p)
       end
     end
-    -- El jugador del panel se ha ido (o se acaba de cerrar): no dejarlo abierto para quien entre.
-    if not panelDrawn then warnPanel = nil end
-    ui.setCursor(vec2(0, y))
-    ui.dummy(vec2(1, 4))
-  end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(1)
+  end
+  if open.warning then drawReasons(p, y + 40, w) end
+end
 
-  -- Ultimo aviso del menu: con el menu cerrado no se veria en otro sitio.
-  local state = core.state
-  if state.message ~= '' and os.clock() - state.messageTime < 6 then
-    ui.pushClipRect(vec2(PAD.x, HEIGHT - PAD.y - STATUS_H), vec2(WIDTH - PAD.x, HEIGHT), true)
-    ui.setCursor(vec2(PAD.x, HEIGHT - PAD.y - STATUS_H + 6))
-    ui.textColored(state.message, C.dim)
-    ui.popClipRect()
+local function drawRow(p, y, w)
+  local id = 'player_' .. p.sessionID
+  local expanded = isOpen(p)
+  local h = rowHeight(p)
+  local cy = y + ROW_H / 2
+  K.rowBackground(id, 0, y, w, h, expanded)
+  local right = w - 12
+  if p.isMe then
+    right = K.pill(I18N.get('players.you'), right, cy) - 10
+  else
+    K.icon(expanded and 'up' or 'down', right - 8, cy, 14)
+    right = right - 30
+    if p.isGhost then right = K.pill(I18N.get('tab.ghost'), right, cy) - 10 end
+    if spectate.data.active and spectate.data.target == p.index then
+      right = K.pill(I18N.get('spectate.live'), right, cy, 'red') - 10
+    end
+  end
+  local name = K.text(p.name, 12, cy, 15, C.text, K.SEMIBOLD, w * 0.45)
+  K.text(p.car, 24 + name, cy, 15, C.dim, nil, right - name - 24)
+
+  if expanded then drawActions(p, y + 44, w) end
+  if not p.isMe and K.rowHit(id, 0, y, w, ROW_H) then
+    open = not expanded and { sessionID = p.sessionID, name = p.name, warning = false, text = '' } or nil
   end
 end
 
--- Llamar despues de compJudge.draw(), que pone core.state.typing a false en cada frame.
+local function draw(list, listH, contentH, height, note)
+  K.text(I18N.get('players.title'), PAD, HEADER_H / 2, 19, C.text, K.SEMIBOLD)
+  local titleW = K.measure(I18N.get('players.title'), 19, K.SEMIBOLD)
+  local count = tostring(#list)
+  K.pill(count, PAD + titleW + 12 + K.pillWidth(count), HEADER_H / 2)
+  if K.buttonRight('players_close', '', WIDTH - 12, 11, 30, { icon = 'close' }) then admin.data.playersOpen = false end
+  K.line(0, HEADER_H, WIDTH, HEADER_H)
+
+  K.list('cp_admin_players', PAD, HEADER_H + 16, WIDTH - PAD * 2, listH, contentH, function(w)
+    local y = 0
+    for _, p in ipairs(list) do
+      local h = rowHeight(p) -- antes de dibujar: la fila puede abrirse o cerrarse en este fotograma
+      drawRow(p, y, w)
+      y = y + h + GAP
+    end
+  end)
+  if note then K.text(note, PAD, height - 24, 13, C.dim, nil, WIDTH - PAD * 2) end
+end
+
 function M.draw()
   if not admin.data.isAdmin then admin.data.playersOpen = false end
   if not admin.data.playersOpen then
-    dragging, warnPanel = false, nil
+    window.dragging, open = false, nil
     players.cancel()
     return
   end
+  local list = players.list()
+
+  -- Si el jugador desplegado se ha ido, no dejarlo abierto para quien ocupe su plaza.
+  local present, contentH = false, -GAP
+  for _, p in ipairs(list) do
+    present = present or isOpen(p)
+    contentH = contentH + rowHeight(p) + GAP
+  end
+  if not present then open = nil end
+
+  -- Ultimo aviso del menu: con el menu cerrado no se veria en otro sitio.
+  local state = core.state
+  local note = not state.open and state.message ~= '' and os.clock() - state.messageTime < 6 and state.message or nil
+
+  local _, sh = K.screenSize()
+  local listH = math.min(contentH, MAX_LIST_H, math.max(ROW_H * 3, sh - 160))
+  local height = HEADER_H + 32 + listH + (note and NOTE_H or 0)
   -- Con la confirmacion abierta (ui/admin_confirm) esta ventana no responde al raton.
   local blocked = players.pending() ~= nil
-  if blocked then dragging = false else updatePosition() end
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, C.accent)
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, PAD)
-  ui.toolWindow('clippingpoint/admin_players', pos, vec2(WIDTH, HEIGHT), false, not blocked, content)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
+  if blocked then
+    window.dragging = false
+  elseif K.drag(window, WIDTH, height, HEADER_H, 48) then
+    stored.posX, stored.posY = window.x, window.y
+  end
+  K.window('clippingpoint/admin_players', window.x, window.y, WIDTH, height, { passive = blocked }, function()
+    draw(list, listH, contentH, height, note)
+  end)
 end
 
 return M

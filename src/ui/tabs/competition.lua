@@ -4,147 +4,158 @@
 local comp = import('features/competition')
 local admin = import('features/admin')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
 local data = comp.data
+local ROW_H = 34
 
-local PHASE_KEYS = {
-  registration = 'comp.phase_registration',
-  qualifying = 'comp.phase_qualifying',
-  bracket = 'comp.phase_bracket',
-  finished = 'comp.phase_finished',
-}
+local PHASES = { registration = 1, qualifying = 2, bracket = 3, finished = 4 }
 
-local function keySection()
-  sectionTitle(I18N.get('comp.key_title'), C.accentHi)
-  smallText(I18N.get('comp.key_hint'))
-  ui.dummy(vec2(0, 4))
-  data.judgeButton:control(vec2(ui.availableSpaceX(), 30))
-  ui.dummy(vec2(0, 2))
-  if data.judgeButton:configured() then
-    smallText(I18N.get('teleport.assigned', tostring(data.judgeButton:boundTo())), C.accentHi)
-  else
-    smallText(I18N.get('teleport.unassigned'))
-  end
+local function drawKey(x, y, w)
+  local controlW = 150
+  K.text(I18N.get('comp.key_title'), x, y + 15, 13, C.dim, nil, w - controlW - 12)
+  K.control(data.judgeButton, x + w - controlW, y, controlW, 30)
 end
 
-local function judgeControls()
+-- Tarjeta con titulo, explicacion y un boton principal. Devuelve la y inferior y si se ha pulsado.
+local function actionCard(id, title, note, label, x, y, w, options, extraHeight)
+  K.card(x, y, w, 64 + (extraHeight or 0))
+  local pressed, left = false, x + w - 2
+  if label then pressed, left = K.buttonRight(id, label, x + w - 14, y + 14, 36, options) end
+  K.pair(title, note, x + 14, y + 32, left - x - 26)
+  return y + 64 + (extraHeight or 0) + 12, pressed
+end
+
+local function judgeControls(x, y, w)
   if not admin.data.isAdmin then
-    smallText(I18N.get('comp.judge_need_admin'), C.accentHi)
-    ui.dummy(vec2(0, 4))
+    y = K.notice('judge_admin', I18N.get('comp.judge_need_admin'), nil, x, y, w) + 12
   end
   local open = data.judgeOpen and not data.judgeMin
-  if styledButton((open and I18N.get('comp.hide_panel') or I18N.get('comp.open_panel')) .. '##judge_panel',
-      vec2(-0.1, 36), true) then
-    data.judgeOpen, data.judgeMin = not open, false
-  end
-  ui.dummy(vec2(0, 2))
-  if comp.phase() ~= 'finished' then
-    local label = data.confirmCancel and I18N.get('comp.confirm_cancel') or I18N.get('comp.cancel')
-    if styledButton(label .. '##comp_cancel', vec2(-0.1, 30), data.confirmCancel, comp.busy()) then comp.cancel() end
-  end
+  local lower, pressed = actionCard('judge_panel', I18N.get('comp.you_judge'), I18N.get('comp.you_judge_note'),
+      I18N.get(open and 'comp.hide_panel' or 'comp.open_panel'), x, y, w, { kind = open and 'default' or 'primary' }, 40)
+  drawKey(x + 14, y + 62, w - 28)
+  if pressed then data.judgeOpen, data.judgeMin = not open, false end
+  return lower
 end
 
-local function playerControls()
-  local phase = comp.phase()
-  local me = comp.myEntrant()
-  if phase == 'registration' then
+local function playerControls(x, y, w)
+  local phase, me = comp.phase(), comp.myEntrant()
+  local pressed
+  if phase == 'registration' and me then
+    y, pressed = actionCard('comp_leave', I18N.get('comp.you_joined'), I18N.get('comp.you_joined_note'),
+        I18N.get('comp.leave'), x, y, w, { kind = 'danger', disabled = comp.busy() })
+    if pressed then comp.decline() end
+  elseif phase == 'registration' then
+    y, pressed = actionCard('comp_join', I18N.get('comp.invite_title'), I18N.get(comp.declinedByMe() and 'comp.you_declined' or 'comp.registration_open'),
+        I18N.get('comp.join'), x, y, w, { kind = 'primary', disabled = comp.busy() })
+    if pressed then comp.join() end
+  else
+    local title, note = I18N.get('comp.spectator'), I18N.get('comp.spectator_note')
     if me then
-      smallText(I18N.get('comp.you_joined'), C.accentHi)
-      ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.leave') .. '##comp_leave', vec2(-0.1, 32), false, comp.busy()) then comp.decline() end
-    else
-      if comp.declinedByMe() then smallText(I18N.get('comp.you_declined')) end
-      ui.dummy(vec2(0, 2))
-      if styledButton(I18N.get('comp.join') .. '##comp_join', vec2(-0.1, 36), true, comp.busy()) then comp.join() end
+      title, note = I18N.get('comp.your_rank', me.rank), I18N.get('comp.your_best', comp.formatScore(me.best))
     end
-  elseif me then
-    smallText(I18N.get('comp.your_rank', me.rank, comp.formatScore(me.best)), C.accentHi)
-  elseif phase ~= 'finished' then
-    smallText(I18N.get('comp.spectator'))
+    y, pressed = actionCard('comp_view', title, note, I18N.get(data.viewerOpen and 'comp.hide_view' or 'comp.open_view'), x, y, w,
+        { kind = data.viewerOpen and 'default' or 'primary' })
+    if pressed then data.viewerOpen = not data.viewerOpen end
   end
-
   -- Admin sin juez conectado: puede quedarse con la competicion para que no se pierda.
   if admin.data.isAdmin and not comp.judgeOnline() and not me and phase ~= 'finished' then
-    ui.dummy(vec2(0, 4))
-    smallText(I18N.get('comp.judge_offline'), C.accentHi)
-    if styledButton(I18N.get('comp.take_over') .. '##comp_take', vec2(-0.1, 32), true, comp.busy()) then comp.takeOver() end
+    y, pressed = actionCard('comp_take', I18N.get('comp.judge_offline'), nil, I18N.get('comp.take_over'), x, y, w,
+        { kind = 'primary', disabled = comp.busy() })
+    if pressed then comp.takeOver() end
   end
-
-  if phase ~= 'registration' then
-    ui.dummy(vec2(0, 4))
-    local label = data.viewerOpen and I18N.get('comp.hide_view') or I18N.get('comp.open_view')
-    if styledButton(label .. '##comp_view', vec2(-0.1, 32), false) then data.viewerOpen = not data.viewerOpen end
-  end
+  return y
 end
 
--- Lista compacta de la clasificacion (o de los inscritos) dentro de la pestana.
-local function standings()
+-- Inscritos o clasificacion, con la mejor pasada destacada.
+local function standings(x, y, w, bottom)
   local s = data.state
   local list = s.entrants or {}
-  sectionTitle(s.phase == 'registration' and I18N.get('comp.registered', #list) or I18N.get('comp.standings'), C.accentHi)
-  if #list == 0 then
-    smallText(I18N.get('comp.no_entrants'))
-    return
+  if #list == 0 then return (K.notice('comp_empty', I18N.get('comp.no_entrants'), nil, x, y, w)) end
+  local registration = s.phase == 'registration'
+  local function columns(width) return width - 210, width - 125, width - 40 end
+  local run1, run2, best = columns(#list * ROW_H > bottom - y - 28 and w - 12 or w)
+  K.text('#', x + 8, y + 14, 13, C.dim, K.SEMIBOLD)
+  K.text(I18N.get('comp.col_driver'), x + 40, y + 14, 13, C.dim, K.SEMIBOLD)
+  if not registration then
+    K.textCenter(I18N.get('comp.col_run', 1), x + run1, y + 14, 13, C.dim, K.SEMIBOLD)
+    K.textCenter(I18N.get('comp.col_run', 2), x + run2, y + 14, 13, C.dim, K.SEMIBOLD)
+    K.textCenter(I18N.get('comp.col_best'), x + best, y + 14, 13, C.dim, K.SEMIBOLD)
   end
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  ui.childWindow('cp_comp_tab_list', vec2(-0.1, math.max(64, ui.availableSpaceY() - 8)), false, function()
-    local width = ui.availableSpaceX()
+  y = y + 28
+  local listHeight = math.max(ROW_H * 3, bottom - y)
+  K.list('cp_comp_tab_list', x, y, w, listHeight, #list * ROW_H, function(width)
     for n, e in ipairs(list) do
-      local y = (n - 1) * 26 + 4
-      if comp.isMe(e.id) then ui.drawRectFilled(vec2(0, y), vec2(width, y + 24), C.surface, 6) end
-      ui.setCursor(vec2(8, y + 4))
-      if s.phase == 'registration' then
-        ui.textColored(e.name, C.text)
-      else
-        ui.textColored(string.format('%2d.  %s', e.rank, e.name), C.text)
-        local scores = string.format('%s  /  %s', comp.formatScore(e.q1), comp.formatScore(e.q2))
-        ui.setCursor(vec2(width - T.textWidth(scores) - 10, y + 4))
-        ui.textColored(scores, C.dim)
+      local rowY = (n - 1) * ROW_H
+      local cy = rowY + ROW_H / 2
+      if comp.isMe(e.id) then K.rect(0, rowY, width, ROW_H, C.accentSoft, 6) end
+      K.line(0, rowY, width, rowY)
+      K.text(tostring(registration and n or e.rank), 8, cy, 15, C.dim)
+      K.text(e.name, 40, cy, 15, e.sessionId < 0 and C.dim or C.text, nil, (registration and width or run1 - 40) - 50)
+      if not registration then
+        K.textCenter(comp.formatScore(e.q1), run1, cy, 15, C.dim)
+        K.textCenter(comp.formatScore(e.q2), run2, cy, 15, C.dim)
+        K.textCenter(comp.formatScore(e.best), best, cy, 15, C.text, K.BOLD)
       end
     end
-    ui.setCursor(vec2(0, #list * 26 + 8))
-    ui.dummy(vec2(1, 1))
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
+  return y + listHeight
 end
 
-return function()
-  sectionTitle(I18N.get('tab.competition'), C.accentHi)
+local M = {}
 
-  if data.stateError and not data.state then
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then comp.retry() end
-    return
-  end
+function M.draw(x, y, w, h)
+  local bottom = y + h
+  local subtitle = comp.exists() and I18N.get('comp.judge', comp.judgeName()) or nil
+  y = K.heading(I18N.get('comp.heading'), subtitle, x, y, w) + 12
+
   if not data.state then
-    smallText(I18N.get('common.loading'))
-    return
+    if not data.stateError then return (K.notice('comp_loading', I18N.get('common.loading'), nil, x, y, w)) end
+    local lower, retry = K.notice('comp_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then comp.retry() end
+    return lower
   end
 
   if not comp.exists() then
-    smallText(I18N.get('comp.none'))
-    if admin.data.isAdmin then
-      ui.dummy(vec2(0, 4))
-      smallText(I18N.get('comp.create_hint'))
-      ui.dummy(vec2(0, 4))
-      if styledButton(I18N.get('comp.create') .. '##comp_create', vec2(-0.1, 38), true, comp.busy()) then comp.create() end
-      keySection()
+    if not admin.data.isAdmin then return (K.notice('comp_none', I18N.get('comp.none'), nil, x, y, w)) end
+    local noteHeight = K.wrapHeight(I18N.get('comp.create_hint'), w - 28, 15)
+    K.card(x, y, w, noteHeight + 130)
+    K.text(I18N.get('comp.none'), x + 14, y + 24, 15, C.text, K.SEMIBOLD, w - 28)
+    K.wrap(I18N.get('comp.create_hint'), x + 14, y + 42, w - 28, 15, C.dim)
+    if K.button('comp_create', I18N.get('comp.create'), x + 14, y + noteHeight + 60, w - 28, 46, { kind = 'primary', disabled = comp.busy() }) then
+      comp.create()
     end
-    return
+    y = y + noteHeight + 142
+    K.card(x, y, w, 58)
+    drawKey(x + 14, y + 14, w - 28)
+    return y + 58
   end
 
-  smallText(I18N.get('comp.status', I18N.get(PHASE_KEYS[comp.phase()] or 'comp.phase_none'), comp.judgeName()), C.text)
-  ui.dummy(vec2(0, 4))
-  if comp.isJudge() then
-    judgeControls()
-    keySection()
-  else
-    playerControls()
-  end
-  standings()
+  K.steps(comp.phaseNames(), PHASES[comp.phase()] or 0, x, y, w)
+  y = y + 39
+  y = (comp.isJudge() and judgeControls or playerControls)(x, y, w)
+  return standings(x, y, w, bottom)
 end
+
+function M.hasBar()
+  return comp.exists() and comp.isJudge() and comp.phase() ~= 'finished'
+end
+
+function M.bar(x, cy, w)
+  local count = #(data.state.entrants or {})
+  local left = x + w
+  local pressed
+  pressed, left = K.buttonRight('comp_cancel', I18N.get(data.confirmCancel and 'comp.confirm_cancel' or 'comp.cancel'), x + w, cy - 18, 36,
+      { kind = data.confirmCancel and 'primary' or 'danger', disabled = comp.busy() })
+  if data.confirmCancel then
+    local keep
+    keep, left = K.buttonRight('comp_keep', I18N.get('comp.keep'), left - 10, cy - 18, 36)
+    if keep then data.confirmCancel = false end
+  end
+  K.text(I18N.get(count == 1 and 'comp.registered_one' or 'comp.registered', count), x, cy, 13, C.dim, nil, left - x - 12)
+  if pressed then comp.cancel() end
+end
+
+return M

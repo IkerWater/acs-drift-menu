@@ -1,76 +1,115 @@
--- Pestana: Admin (solo visible si esta conexion entro con /admin <contraseña>).
--- Incluye acciones de chat y cambio directo de preset validado por el servidor.
-local T = import('ui/theme')
-local I18N = import('i18n')
+-- Pestana: administracion (jugadores, votacion y preset del servidor). El servidor vuelve a
+-- comprobar que quien pide cada accion es administrador.
+local core = import('core')
 local admin = import('features/admin')
-local C, sectionTitle, styledButton, smallText = T.C, T.sectionTitle, T.styledButton, T.smallText
+local mapvote = import('features/mapvote')
+local spectate = import('features/spectate')
+local T = import('ui/theme')
+local K = import('ui/kit')
+local I18N = import('i18n')
+local C = T.C
 
--- [VERIFICAR] nombre de la funcion de CSP para enviar un mensaje de chat local (se asume ac.sendChatMessage).
-local function sendChat(cmd)
-  local ok = pcall(ac.sendChatMessage, cmd)
-  if not ok then ac.log(I18N.get('admin.send_error', cmd)) end
+local data = admin.data
+local ROW_H, GAP, CARD_H = 40, 4, 64
+
+local function sendChat(command)
+  if not pcall(ac.sendChatMessage, command) then core.notify(I18N.get('admin.send_error', command)) end
 end
 
-return function()
-  local data = admin.data
-  sectionTitle(I18N.get('tab.admin'), C.accentHi)
-  -- Antes del aviso de conexion: un fallo al cargar los presets no debe ocultar este boton.
+local function failed() return data.pluginConnection == 'unavailable' or data.presetsState == 'error' end
+
+-- Tarjeta con icono, titulo y explicacion; right = donde empiezan sus botones.
+local function cardText(icon, title, note, x, y, right)
+  K.icon(icon, x + 22, y + CARD_H / 2, 16)
+  K.pair(title, note, x + 40, y + CARD_H / 2, right - x - 52)
+end
+
+local function drawPlayers(x, y, w)
+  local count = #spectate.players() + 1
+  K.card(x, y, w, CARD_H)
+  local label = data.playersOpen and I18N.get('players.close') or I18N.get(count == 1 and 'players.manage_one' or 'players.manage', count)
+  local pressed, left = K.buttonRight('admin_players', label, x + w - 14, y + 17, 30)
+  cardText('people', I18N.get('players.title'), I18N.get('admin.players_note'), x, y, left)
+  if pressed then data.playersOpen = not data.playersOpen end
+end
+
+local function drawTracks(x, y, w)
+  local status = mapvote.data.status
+  local busy = status ~= nil and (status.active or status.changing)
+  local note = I18N.get('admin.no_vote')
+  if status and status.changing then
+    note = I18N.get('track.changing')
+  elseif status and status.active and status.proposal then
+    note = I18N.get('admin.vote_active', mapvote.cleanName(status.proposal.name))
+  end
+  K.card(x, y, w, CARD_H)
+  local reload, left = K.buttonRight('admin_reload', '', x + w - 14, y + 17, 30, { icon = 'refresh', tooltip = I18N.get('admin.reload') })
+  local cancel, cancelLeft = K.buttonRight('admin_cancel', I18N.get('admin.cancel'), left - 10, y + 17, 30, { disabled = not busy })
+  cardText('track', I18N.get('admin.tracks'), note, x, y, cancelLeft)
+  if reload then sendChat('/mapreload') elseif cancel then sendChat('/mapcancel') end
+end
+
+local M = {}
+
+function M.draw(x, y, w, h)
+  local bottom = y + h
+  y = K.heading(I18N.get('admin.title'), nil, x, y, w) + 12
+  -- Antes del aviso de conexion: un fallo al cargar los presets no debe ocultar los jugadores.
   if data.isAdmin then
-    if styledButton(I18N.get('players.manage'), vec2(-0.1, 36), data.playersOpen) then
-      data.playersOpen = not data.playersOpen
-    end
-    ui.dummy(vec2(0, 4))
+    drawPlayers(x, y, w)
+    y = y + CARD_H + 12
   end
-  if data.pluginConnection == 'unavailable' or data.presetsState == 'error' then
-    smallText(I18N.get('plugin.connection_warning'))
-    ui.dummy(vec2(0, 4))
-    if styledButton(I18N.get('plugin.retry'), vec2(-0.1, 32), true) then admin.retry() end
-    return
+  if failed() then
+    local lower, retry = K.notice('admin_retry', I18N.get('plugin.connection_warning'), I18N.get('common.retry'), x, y, w)
+    if retry then admin.retry() end
+    return lower
   end
+  drawTracks(x, y, w)
+  y = y + CARD_H + 12
 
-  smallText(I18N.get('admin.description'))
-  ui.dummy(vec2(0, 8))
-
-  if styledButton(I18N.get('admin.cancel'), vec2(-0.1, 32)) then
-    sendChat('/mapcancel')
+  K.pair(I18N.get('admin.presets'), I18N.get('admin.presets_note'), x, y + 19, w)
+  y = y + 50
+  if #data.presets == 0 then
+    return (K.notice('presets_empty', I18N.get(data.presetsState == 'ok' and 'admin.presets_empty' or 'common.loading'), nil, x, y, w))
   end
-  if styledButton(I18N.get('admin.reload'), vec2(-0.1, 32)) then
-    sendChat('/mapreload')
-  end
-
-  sectionTitle(I18N.get('admin.presets'), C.accentHi)
-  smallText(I18N.get('admin.presets_description'))
-  ui.dummy(vec2(0, 4))
-
-  if data.presetsState == 'loading' then
-    smallText(I18N.get('admin.presets_loading'))
-  elseif data.presetsState == 'error' then
-    smallText(I18N.get('admin.presets_load_error', data.presetsError or ''))
-    if styledButton(I18N.get('common.retry'), vec2(-0.1, 30), true) then admin.loadPresets() end
-  elseif #data.presets == 0 then
-    smallText(I18N.get('admin.presets_empty'))
-  else
-    ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-    ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-    ui.childWindow('cp_admin_presets', vec2(-0.1, 190), false, function()
-      for _, preset in ipairs(data.presets) do
-        local label = preset.name
-        if preset.current then
-          label = label .. ' (' .. I18N.get('admin.preset_current') .. ')'
-        end
-        if styledButton(label .. '##preset_' .. preset.id, vec2(-0.1, 30),
-            data.selectedPreset == preset.id, preset.current) then
-          data.selectedPreset = preset.id
-        end
+  local listHeight = math.max(ROW_H * 3, bottom - y)
+  K.list('cp_admin_presets', x, y, w, listHeight, #data.presets * (ROW_H + GAP) - GAP, function(width)
+    for n, preset in ipairs(data.presets) do
+      local rowY = (n - 1) * (ROW_H + GAP)
+      local selected = not preset.current and data.selectedPreset == preset.id
+      if K.row('preset_' .. preset.id, 0, rowY, width, ROW_H, selected) and not preset.current then
+        data.selectedPreset = preset.id
       end
-    end)
-    ui.popStyleVar(1)
-    ui.popStyleColor(1)
-
-    ui.dummy(vec2(0, 6))
-    if styledButton(I18N.get('admin.preset_apply'), vec2(-0.1, 36), true,
-        data.selectedPreset == nil) then
-      admin.changePreset(data.selectedPreset)
+      local right = width - 12
+      if preset.current then
+        right = K.pill(I18N.get('admin.preset_current'), right, rowY + ROW_H / 2, 'green')
+      elseif selected then
+        K.icon('check', right - 8, rowY + ROW_H / 2, 16)
+        right = right - 26
+      end
+      K.text(preset.name, 12, rowY + ROW_H / 2, 15, C.text, K.SEMIBOLD, right - 22)
     end
-  end
+  end)
+  return y + listHeight
 end
+
+function M.hasBar() return data.isAdmin and not failed() and #data.presets > 0 end
+
+function M.bar(x, cy, w)
+  local selected
+  for _, preset in ipairs(data.presets) do
+    if preset.id == data.selectedPreset and not preset.current then selected = preset end
+  end
+  local pressed, left = K.buttonRight('preset_apply', I18N.get('admin.preset_apply'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not selected })
+  if selected then
+    local count = #spectate.players() + 1
+    K.pair(I18N.get('admin.preset_change', selected.name), I18N.get(count == 1 and 'admin.preset_kicks_one' or 'admin.preset_kicks', count),
+        x, cy, left - x - 12)
+  else
+    K.pair(I18N.get('admin.preset_pick'), I18N.get('admin.preset_pick_note'), x, cy, left - x - 12)
+  end
+  if pressed then admin.changePreset(selected.id) end
+end
+
+return M

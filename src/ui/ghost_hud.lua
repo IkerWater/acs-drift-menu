@@ -1,40 +1,26 @@
--- Indicador "REC mm:ss" mientras se graba una pasada (se ve aunque el menu este cerrado).
+-- Indicador de grabacion mientras se graba una vuelta (se ve aunque el menu este cerrado).
 local ghost = import('features/ghost')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
 local C = T.C
 
 local M = {}
 
-local function screenSize()
-  local ok, info = pcall(ac.getUI)
-  if ok and info and info.windowSize and info.windowSize.x > 0 then
-    return info.windowSize.x, info.windowSize.y
-  end
-  return 1920, 1080
-end
+local HEIGHT = 44
 
 function M.draw()
   if not ghost.data.recording then return end
-
-  local screenWidth = screenSize()
-  local width, height = 180, 44
-  -- centrado arriba, donde no estorba al cuentakilometros
-  local position = vec2(math.max(0, (screenWidth - width) / 2), 16)
-
-  ui.pushStyleColor(ui.StyleColor.WindowBg, C.bg)
-  ui.pushStyleColor(ui.StyleColor.Border, rgbm(1, 0.25, 0.25, 0.9))
-  ui.pushStyleVar(ui.StyleVar.WindowRounding, 12)
-  ui.pushStyleVar(ui.StyleVar.WindowPadding, vec2(12, 8))
-  ui.toolWindow('clippingpoint/ghost_rec', position, vec2(width, height), false, true, function()
-    ui.pushStyleColor(ui.StyleColor.Text, rgbm(1, 0.35, 0.35, 1))
-    ui.pushFont(ui.Font.Title)
-    ui.text(I18N.get('ghost.hud_rec', ghost.formatTime(ghost.recSeconds())))
-    ui.popFont()
-    ui.popStyleColor(1)
+  local label, time = I18N.get('ghost.hud_rec'), ghost.formatTime(ghost.recSeconds())
+  local labelW = K.measure(label, 15)
+  local width = math.ceil(labelW) + 120
+  local x, y = K.placeCenter(width, HEIGHT)
+  K.window('clippingpoint/ghost_rec', x, y, width, HEIGHT, { passive = true }, function()
+    -- El punto late una vez por segundo.
+    if os.clock() % 1 < 0.65 then K.icon('dot', 24, HEIGHT / 2, 18, T.hex('ff4a4f')) end
+    K.text(label, 42, HEIGHT / 2, 15, C.dim)
+    K.textRight(time, width - 18, HEIGHT / 2, 17, C.text, K.BOLD)
   end)
-  ui.popStyleVar(2)
-  ui.popStyleColor(2)
 end
 
 return M

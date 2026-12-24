@@ -1,78 +1,70 @@
--- Pestana: skins locales.
+-- Vista de skins locales, dentro de la pestana de coche (ui/tabs/car).
 local skin = import('features/skin')
+local car = import('features/car')
 local T = import('ui/theme')
+local K = import('ui/kit')
 local I18N = import('i18n')
-local C, smallText, sectionTitle, styledButton = T.C, T.smallText, T.sectionTitle, T.styledButton
+local C = T.C
 
-return function()
-  local skinState = skin.state
+local state = skin.state
+local ROW_H, GAP = 50, 4
 
-  sectionTitle(I18N.get('skin.title'), C.accentHi)
-  smallText(I18N.get('skin.local_only'))
+local M = {}
 
+function M.draw(x, y, w, h)
+  local bottom = y + h
   local carID = ac.getCarID(0)
+  if state.carID ~= carID then skin.refresh() end -- la lista es la del coche actual
 
-  -- Actualizar la lista cuando cambia el coche.
-  if skinState.carID ~= carID then
+  local top = y
+  y = K.heading(I18N.get('skin.title', car.displayName(carID)), I18N.get('skin.local_only'), x, y, w - 44) + 12
+  if K.buttonRight('skin_reload', '', x + w, top + 7, 30, { icon = 'refresh', tooltip = I18N.get('common.reload') }) then
     skin.refresh()
   end
 
-  smallText(I18N.get('skin.car', tostring(carID)), C.text)
-  ui.dummy(vec2(0, 4))
-
-  -- Sin skins: aviso y boton de recarga
-  if #skinState.skins == 0 then
-    smallText(I18N.get('skin.not_found'))
-    smallText(I18N.get('skin.check_path'))
-    ui.dummy(vec2(0, 8))
-    if styledButton(I18N.get('skin.reload'), vec2(-0.1, 34), true) then
-      skin.refresh()
-    end
-    return
+  if #state.skins == 0 then
+    local lower, retry = K.notice('skin_retry', I18N.get('skin.not_found'), I18N.get('common.retry'), x, y, w)
+    if retry then skin.refresh() end
+    return lower
   end
 
-  smallText(I18N.get('skin.count', #skinState.skins))
-  ui.dummy(vec2(0, 4))
+  state.filter = K.input('skin_filter', state.filter, x, y, w, 36,
+      { icon = 'search', hint = I18N.get('skin.filter', #state.skins) })
+  y = y + 48
 
-  if styledButton(I18N.get('skin.reload_list'), vec2(-0.1, 28), false) then
-    skin.refresh()
+  local needle = state.filter:lower()
+  local shown = {}
+  for i, s in ipairs(state.skins) do
+    if needle == '' or s.label:lower():find(needle, 1, true) then shown[#shown + 1] = i end
+  end
+  if #shown == 0 then
+    K.text(I18N.get('common.no_results'), x + 2, y + 14, 15, C.dim)
+    return bottom
   end
 
-  ui.dummy(vec2(0, 6))
-
-  -- Lista con scroll para que no desborde la ventana si hay muchas skins
-  ui.pushStyleColor(ui.StyleColor.ChildBg, rgbm(0, 0, 0, 0.18))
-  ui.pushStyleVar(ui.StyleVar.ChildRounding, 9)
-  local listHeight = math.max(120, ui.availableSpaceY() - 62)
-  ui.childWindow('cp_skin_list', vec2(-0.1, listHeight), false, function()
-    for i, s in ipairs(skinState.skins) do
-      local buttonPos = ui.getCursor()
-      local label = '          ' .. s.label .. '##skin_' .. s.id
-      if styledButton(label, vec2(-0.1, 48), skinState.selected == i) then
-        skinState.selected = i
-      end
-      local previewMin = buttonPos + vec2(4, 1)
-      local previewMax = buttonPos + vec2(72, 47)
-      ui.drawImage(s.preview or 'color::30303A', previewMin, previewMax,
-          rgbm.colors.white, vec2(0.18, 0.18), vec2(0.82, 0.82), ui.ImageFit.Fit)
+  K.list('cp_skin_list', x, y, w, bottom - y, #shown * (ROW_H + GAP) - GAP, function(width)
+    for n, i in ipairs(shown) do
+      local s = state.skins[i]
+      local rowY = (n - 1) * (ROW_H + GAP)
+      if K.row('skin_' .. s.id, 0, rowY, width, ROW_H, state.selected == i) then state.selected = i end
+      ui.drawImage(s.preview or 'color::30303A', vec2(5, rowY + 5), vec2(75, rowY + 45), C.white,
+          vec2(0, 0), vec2(1, 1), ui.ImageFit.Fill or ui.ImageFit.Fit)
+      local right = width - 12
+      if s.id == state.applied then right = K.pill(I18N.get('skin.applied'), right, rowY + ROW_H / 2) end
+      K.text(s.label, 87, rowY + ROW_H / 2, 15, C.text, K.SEMIBOLD, right - 97)
     end
   end)
-  ui.popStyleVar(1)
-  ui.popStyleColor(1)
-
-  ui.dummy(vec2(0, 8))
-
-  if styledButton(I18N.get('skin.apply'), vec2(-0.1, 38), true) then
-    local selected = skinState.skins[skinState.selected]
-    if selected then
-      skin.apply(selected)
-    end
-  end
-
-  if skinState.message ~= '' then
-    ui.dummy(vec2(0, 6))
-    ui.pushFont(ui.Font.Small)
-    ui.textWrapped(skinState.message)
-    ui.popFont()
-  end
+  return bottom
 end
+
+function M.hasBar() return #state.skins > 0 end
+
+function M.bar(x, cy, w)
+  local selected = state.skins[state.selected]
+  local pressed, left = K.buttonRight('skin_apply', I18N.get('skin.apply'), x + w, cy - 18, 36,
+      { kind = 'primary', disabled = not selected })
+  K.pair(selected and selected.label or '', I18N.get('skin.apply_note'), x, cy, left - x - 12)
+  if pressed then skin.apply(selected) end
+end
+
+return M

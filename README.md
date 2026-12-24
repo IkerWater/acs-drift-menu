@@ -58,24 +58,32 @@ servidor muestran un aviso de conexión.
   solo la ve el piloto advertido, en un cuadro en pantalla.
 - **Aviso de cambio:** cuando el servidor va a cambiar de circuito o de preset, todos los
   jugadores ven un cuadro con el nombre y la cuenta atrás, aunque tengan el menú cerrado.
-- **Interfaz a tu medida:** ventana arrastrable, tema oscuro, transparencia y color de
+- **Interfaz a tu medida:** ventana arrastrable, tema oscuro, opacidad del fondo y color de
   acento ajustables, y español o inglés según prefieras. Tus ajustes se guardan en tu
   propio equipo.
 
 ## La interfaz
 
-- **Cabecera y pie:** arriba, el título y la versión (desde ahí se arrastra la ventana);
-  abajo, los avisos del menú (durante unos segundos) y la tecla que lo abre y cierra.
-- **Barra lateral:** cada pestaña tiene un icono siempre visible a la izquierda. Al pasar el
-  ratón por encima, la barra se despliega sobre el contenido y muestra el nombre completo
-  de cada pestaña; al quitarlo, vuelve a plegarse. Ajustes queda siempre abajo del todo, y
-  Admin justo encima.
-  Las pestañas de administración (Admin y Fantasma) solo aparecen para administradores.
-- **Transparencia:** la barra lateral usa la misma opacidad que el fondo del menú. El
-  mínimo es un 15 %, así el fondo nunca queda del todo transparente y la barra, superpuesta,
-  siempre se distingue del contenido.
-- **Sin scroll general:** las listas largas (coches, skins, pasadas guardadas) ocupan el
-  espacio que queda en la ventana y hacen scroll por dentro.
+- **Cabecera:** el circuito actual, los pilotos conectados y el botón Cerrar con la tecla que
+  abre y cierra el menú. Desde ella se arrastra la ventana.
+- **Barra lateral:** las pestañas se ven siempre con su nombre, en dos grupos: Conducir (coche y
+  skin, teletransporte, fantasma y espectador) y Servidor (circuito, layouts, competición y
+  administrar). Ajustes queda abajo del todo. Fantasma y Administrar solo aparecen para
+  administradores. Un punto rojo en Circuito avisa de que hay una votación en curso.
+- **Coche y skin:** comparten pestaña, con un selector arriba para pasar de uno a otra.
+- **Barra de acción:** en las pestañas con lista, primero eliges y después confirmas con el
+  botón de abajo a la derecha, que siempre está en el mismo sitio. A su izquierda se lee qué has
+  elegido y qué va a pasar, o por qué el botón está desactivado.
+- **Avisos:** los mensajes del menú aparecen unos segundos encima de la barra de acción. Los
+  cuadros en pantalla (votación, cambio de circuito, advertencias, competición) se colocan uno
+  debajo de otro, sin taparse.
+- **Color de acento:** marca lo seleccionado y la acción principal de cada ventana. El verde y el
+  ámbar se reservan para estados (libre, activo, aviso).
+- **Opacidad del fondo:** por defecto es del 92 %, para que el texto se lea sobre cualquier
+  circuito. Quien ya usaba el menú conserva la que tenía guardada; el botón Restablecer de
+  Ajustes aplica la nueva.
+- **Listas largas:** ocupan el espacio que queda en la ventana y hacen scroll por dentro. Las de
+  circuitos y skins tienen buscador, y los trazados se agrupan por circuito.
 
 ## Instalación
 
@@ -102,9 +110,9 @@ Para generar el archivo del menú desde el código fuente, ejecuta `build.ps1` (
 
 ## Novedades en la v1.1
 
-- Nuevo menú con barra lateral de iconos que se despliega al pasar el ratón.
-- Ventana más ancha, botones e iconos más grandes y nombres de pestaña en negrita.
-- Pestaña de coche rediseñada con la misma estructura que la de skins y con la imagen
-  de cada coche.
+- Interfaz rediseñada: barra lateral con nombres, coche y skin en una sola pestaña, acción
+  principal siempre abajo a la derecha y fondo más opaco.
+- Buscador de circuitos y de skins, y trazados agrupados por circuito.
+- Ventanas flotantes (votación, avisos, espectador, juez) con el mismo estilo que el menú.
 - Grabación de pasadas (fantasma) para administradores, con confirmación antes de
   guardar.

@@ -33,7 +33,7 @@ end
 local storedSettings = ac.storage({
   language = 'en',
   accentIndex = 5, -- rojo (T.DEFAULT_ACCENT)
-  bgAlpha = 0.5,
+  bgAlpha = 0.92,
   closeOnGas = false,
   posX = 0.5,
   posY = 0.5,
@@ -51,7 +51,7 @@ end
 local function normalizedAlpha(value)
   if type(value) ~= 'number' or value ~= value
       or value == math.huge or value == -math.huge then
-    return 0.5
+    return 0.92
   end
   return math.max(0.15, math.min(1, value)) -- minimo 15%: el fondo nunca es invisible
 end
@@ -73,10 +73,11 @@ M.state = {
   open = false,
   awaitingToggleKey = false,
   tab = 'car',            -- id de la pestana activa (ver ui/menu.lua)
+  carView = 'car',        -- dentro de la pestana 'car': 'car' (cambiar de coche) | 'skin'
   carID = nil,            -- id del coche elegido en la pestana 'car' (lista leida del servidor)
   message = '', messageTime = 0,
   savedPoint = nil,
-  typing = false,         -- un campo de puntos del juez esta activo (ver keyboardCaptured)
+  typing = false,         -- se esta escribiendo en un campo del menu (ver keyboardCaptured)
   -- Preferencias locales persistidas en CSP.
   settings = {
     language    = language, -- en | es; CSP Lua API does not expose a documented game-language getter.
@@ -101,6 +102,14 @@ function M.persistSettings()
 end
 
 M.persistSettings()
+
+-- Vuelve a la apariencia por defecto (color, opacidad y posicion). No toca idioma ni teclas.
+function M.resetAppearance()
+  local settings = M.state.settings
+  settings.accentIndex, settings.bgAlpha = 5, 0.92
+  settings.posX, settings.posY = 0.5, 0.5
+  M.persistSettings()
+end
 
 function M.toggleKeyIndex()
   for _, candidate in ipairs(toggleKeyCandidates) do

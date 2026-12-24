@@ -71,6 +71,27 @@ function M.preview(carID)
   return cached.path, cached.badge
 end
 
+-- Nombre visible de un coche a partir de su carpeta: el de la lista del servidor, el que da AC si
+-- alguien lo lleva en pista o, si no se conoce, la propia carpeta.
+local nameCache = {}
+function M.displayName(carID)
+  if type(carID) ~= 'string' then return '' end
+  if nameCache[carID] then return nameCache[carID] end
+  local name
+  for _, car in ipairs(state.list) do
+    if car.id == carID then name = car.name end
+  end
+  if not name then
+    pcall(function()
+      for i = 0, ac.getSim().carsCount - 1 do
+        if ac.getCarID(i) == carID then name = ac.getCarName(i) break end
+      end
+    end)
+  end
+  if name and name ~= '' then nameCache[carID] = name return name end
+  return carID
+end
+
 function M.changeCar(carID)
   if not carID or carID == '' then
     core.notify(I18N.get('car.invalid'))
