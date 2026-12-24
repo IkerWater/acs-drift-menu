@@ -17,6 +17,8 @@ local SUB_INTERVAL = 2       -- s entre suscripciones del espectador
 local SUB_TIMEOUT = 5        -- s que un suscriptor sigue contando sin renovar
 local TELEM_STALE = 1        -- s tras los que un paquete de telemetria se da por perdido
 local COMPANION_RANGE = 60   -- m: el coche mas cercano dentro de este radio entra en el plano
+local STOPPED_SPEED = 5      -- km/h: por debajo, el coche se considera parado
+local STOPPED_TIME = 5       -- s parado tras los que deja de contar como acompanante automatico
 local NO_TARGET = 255
 
 local stored = ac.storage({
@@ -458,10 +460,22 @@ local function releaseCamera()
   camera = nil
 end
 
+-- [carIndex] = os.clock() de la ultima vez que el coche iba a STOPPED_SPEED o mas.
+local movingAt = {}
+
+-- True si el coche esta en el pitlane o lleva mas de STOPPED_TIME parado: el modo automatico
+-- no lo elige como acompanante (el fijado a mano se respeta igualmente).
+local function isIdle(car)
+  if car.isInPitlane then return true end
+  local now = os.clock()
+  if car.speedKmh >= STOPPED_SPEED or not movingAt[car.index] then movingAt[car.index] = now end
+  return now - movingAt[car.index] > STOPPED_TIME
+end
+
 local function nearestCompanion(target)
   local best, bestDist
   for _, i in ipairs(M.players()) do
-    if i ~= data.target then
+    if i ~= data.target and not isIdle(ac.getCar(i)) then
       local car = ac.getCar(i)
       local d = car.position:distance(target.position)
       if d <= COMPANION_RANGE and (not bestDist or d < bestDist) then best, bestDist = i, d end
@@ -528,7 +542,10 @@ function M.start(index)
   if not isWatchable(ac.getCar(index)) then
     return core.notify(I18N.get('spectate.not_available'))
   end
-  if not data.active then teleport.teleportToPits() end
+  if not data.active then
+    teleport.teleportToPits()
+    movingAt = {}
+  end
   data.active, data.target = true, index
   data.contactAt = nil
   cam.pos = nil
