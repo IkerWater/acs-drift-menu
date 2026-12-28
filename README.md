@@ -108,11 +108,23 @@ Para generar el archivo del menú desde el código fuente, ejecuta `build.ps1` (
   recorta a 1 s. Una pasada sin confirmar se descarta si su autor se va o pasan
   5 minutos.
 
-## Novedades en la v1.1
+## Novedades en la v1.2
 
 - Interfaz rediseñada: barra lateral con nombres, coche y skin en una sola pestaña, acción
   principal siempre abajo a la derecha y fondo más opaco.
 - Buscador de circuitos y de skins, y trazados agrupados por circuito.
 - Ventanas flotantes (votación, avisos, espectador, juez) con el mismo estilo que el menú.
+- Modo espectador con cámara de dron y telemetría del piloto, también para el fantasma.
+- Competición de drift con juez: inscripción, clasificación, cuadro de batallas y podio.
+- Gestión de jugadores para administradores: advertir, expulsar y banear.
+- Aviso en pantalla con cuenta atrás antes de cambiar de circuito o de preset.
+- Mensaje de bienvenida con la tecla que abre el menú.
+
+## Novedades en la v1.1
+
+- Nuevo menú con barra lateral de iconos que se despliega al pasar el ratón.
+- Ventana más ancha, botones e iconos más grandes y nombres de pestaña en negrita.
+- Pestaña de coche rediseñada con la misma estructura que la de skins y con la imagen
+  de cada coche.
 - Grabación de pasadas (fantasma) para administradores, con confirmación antes de
   guardar.

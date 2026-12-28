@@ -69,7 +69,7 @@ local function header()
   local cy = HEADER_H / 2
   local x = PAD_X + K.text('Clipping', PAD_X, cy, 22, C.text)
   x = x + K.text('Point', x, cy, 22, C.accentHi) + 7
-  local titleEnd = x + K.text(CONFIG.version, x, cy + 3, 13, C.dim)
+  local titleEnd = x + K.text(CONFIG.version, x, cy + 3, 13, C.accentHi)
 
   -- Cerrar, con su tecla
   local label, key = I18N.get('menu.close'), core.state.settings.toggleKeyName
