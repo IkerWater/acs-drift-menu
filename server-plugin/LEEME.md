@@ -29,7 +29,7 @@ Nunca actives los dos plugins a la vez: registran las mismas rutas y eventos.
 - Chat: `/maplist [página]`, `/mapstart <n>`, `/mapyes`, `/mapno`, `/mapstatus`
 - Admin (`/admin <contraseña>`): el tab Admin permite elegir un preset y programar el reinicio; también
   están `/mapset <n>`, `/mapcancel` y `/mapreload`.
-- Fantasma (solo admin): pestaña Fantasma del menú ClippingPoint v1.1, o por chat `/ghostrec`, `/ghoststop`,
+- Fantasma (solo admin): pestaña Fantasma del menú ClippingPoint v1.2, o por chat `/ghostrec`, `/ghoststop`,
   `/ghostsave`, `/ghostdiscard`, `/ghostcancel`, `/ghostlist`, `/ghostplay <id>`, `/ghostclear` y
   `/ghostdelete <id>`. Las pasadas se guardan en `cfg/ghosts/<circuito>/<layout>/`.
 - Los presets se leen de `presets/<carpeta>/server_cfg.ini` al arrancar el servidor (un preset creado después

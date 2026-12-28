@@ -3,6 +3,7 @@
 --   draw(x, y, w, h) -> y inferior del contenido (h = alto disponible; si no cabe hay scroll)
 --   bar(x, cy, w)    -> opcional: barra de accion fija de abajo, centrada en cy
 --   hasBar()         -> opcional: si la barra se muestra ahora mismo (por defecto, si hay bar)
+local CONFIG = import('config')
 local core = import('core')
 local admin = import('features/admin')
 local comp = import('features/competition')
@@ -67,7 +68,8 @@ local closeWidth = 0
 local function header()
   local cy = HEADER_H / 2
   local x = PAD_X + K.text('Clipping', PAD_X, cy, 22, C.text)
-  K.text('Point', x, cy, 22, C.accentHi)
+  x = x + K.text('Point', x, cy, 22, C.accentHi) + 7
+  local titleEnd = x + K.text(CONFIG.version, x, cy + 3, 13, C.dim)
 
   -- Cerrar, con su tecla
   local label, key = I18N.get('menu.close'), core.state.settings.toggleKeyName
@@ -86,7 +88,7 @@ local function header()
   if K.icon('people', right - 13, cy, 14, C.dim) then right = right - 22 end
   local status = mapvote.data.status
   if status and status.current then
-    K.textRight(mapvote.cleanName(status.current.name), right - 16, cy, 14, C.dim, nil, right - 16 - 150)
+    K.textRight(mapvote.cleanName(status.current.name), right - 16, cy, 14, C.dim, nil, right - 16 - titleEnd - 16)
   end
   K.line(0, HEADER_H, WIDTH, HEADER_H)
 end

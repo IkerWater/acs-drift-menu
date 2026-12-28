@@ -1,4 +1,4 @@
-# ClippingPoint by Water v1.1
+# ClippingPoint by Water v1.2
 
 **ClippingPoint** es un menú para Assetto Corsa pensado para las sesiones de drift en
 servidores online. Reúne en una sola ventana lo que un piloto necesita durante la
