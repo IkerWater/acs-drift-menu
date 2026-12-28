@@ -1,5 +1,5 @@
 -- ClippingPoint by Water - script ONLINE para CSP
--- GENERADO EL (2026-12-28 14:51).
+-- GENERADO EL (2026-12-28 14:57).
 -- Se carga desde el servidor via csp_extra_options.ini ([SCRIPT_1]). Tecla configurable: abrir/cerrar.
 
 local __modules, __cache = {}, {}
@@ -1467,8 +1467,8 @@ function M.canConfirm()
 end
 
 function M.confirm()
-  if not M.canConfirm() then return false end
   local c = data.confirm
+  if not c or not M.canConfirm() then return false end
   data.confirm = nil
   return send(CONFIRM_ACTIONS[c.action], c.player)
 end
@@ -2131,8 +2131,8 @@ end
 local function nearestCompanion(target)
   local best, bestDist
   for _, i in ipairs(M.players()) do
-    if i ~= data.target and not isIdle(ac.getCar(i)) then
-      local car = ac.getCar(i)
+    local car = ac.getCar(i)
+    if car and i ~= data.target and not isIdle(car) then
       local d = car.position:distance(target.position)
       if d <= COMPANION_RANGE and (not bestDist or d < bestDist) then best, bestDist = i, d end
     end
@@ -2303,7 +2303,7 @@ function M.teleportToPits()
 end
 
 -- Escucha el boton de retorno aunque el menu este cerrado (no mientras se escribe).
-function M.update(dt)
+function M.update()
   if M.returnButton:pressed() and not core.keyboardCaptured() then
     M.teleportToPoint()
   end
@@ -3274,7 +3274,8 @@ local DEFAULT_X = K.screenSize() - WIDTH - 32
 local stored = ac.storage({ posX = DEFAULT_X, posY = 120 }, 'clippingPoint.adminPlayers.')
 local window = { x = K.validNumber(stored.posX, DEFAULT_X), y = K.validNumber(stored.posY, 120), dragging = false }
 
--- Jugador desplegado: { sessionID, name, warning = se elige el motivo de la advertencia, text }
+-- Jugador desplegado, o nil. warning = se elige el motivo de la advertencia; text = texto libre.
+---@type { sessionID: integer, name: string, warning: boolean, text: string }?
 local open = nil
 
 local function isOpen(p)
@@ -3282,14 +3283,14 @@ local function isOpen(p)
 end
 
 local function rowHeight(p)
-  if not isOpen(p) then return ROW_H end
+  if not open or not isOpen(p) then return ROW_H end
   return open.warning and OPEN_WARN_H or OPEN_H
 end
 
 local function warn(p, reason, text)
   if players.warn(p, reason, text) then
     core.notify(I18N.get('players.warned', p.name))
-    open.warning, open.text = false, ''
+    if open then open.warning, open.text = false, '' end
   end
 end
 
@@ -3303,7 +3304,7 @@ local function drawReasons(p, y, w)
     if K.button('reason_' .. reason[1] .. '_' .. id, label, x, y, width, 30, { kind = 'amber' }) then warn(p, reason[1]) end
     x = x + width + 8
   end
-  if not open.warning then return end
+  if not open or not open.warning then return end
   local ready = open.text:find('%S') ~= nil
   local send, left = K.buttonRight('reason_send_' .. id, I18N.get('players.send'), w - 12, y, 30, { kind = 'amber', disabled = not ready })
   local text, enter = K.input('reason_text_' .. id, open.text, x, y, left - x - 8, 30, { hint = I18N.get('players.custom_hint') })
@@ -3312,6 +3313,7 @@ local function drawReasons(p, y, w)
 end
 
 local function drawActions(p, y, w)
+  if not open then return end
   local id = p.sessionID
   local watching = spectate.data.active and spectate.data.target == p.index
   local actions = {
@@ -6858,10 +6860,10 @@ function script.update(dt)
   -- Cierre automatico al acelerar (se activa/desactiva en la pestana Ajustes).
   -- Mientras se espectea no aplica: el coche propio esta en pits.
   if core.state.open and core.state.settings.closeOnGas and not spectate.data.active then
-    local car = ac.getCar(0)
-    if car and car.gas > 0 then core.state.open = false end
+    local ownCar = ac.getCar(0)
+    if ownCar and ownCar.gas > 0 then core.state.open = false end
   end
-  teleport.update(dt)
+  teleport.update()
   mapvote.update(dt, core.state.open and core.state.tab == 'track')
   car.update(dt, core.state.open and core.state.tab == 'car' and core.state.carView == 'car')
   admin.update(dt, core.state.open and core.state.tab == 'admin')
@@ -6871,7 +6873,7 @@ function script.update(dt)
   competition.update(dt)
 end
 
-function script.drawUI(dt)
+function script.drawUI()
   local waitingForToggleKey = core.state.awaitingToggleKey
   if waitingForToggleKey and core.state.open then
     local keyName = core.pressedToggleKeyName()

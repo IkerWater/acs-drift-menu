@@ -475,8 +475,8 @@ end
 local function nearestCompanion(target)
   local best, bestDist
   for _, i in ipairs(M.players()) do
-    if i ~= data.target and not isIdle(ac.getCar(i)) then
-      local car = ac.getCar(i)
+    local car = ac.getCar(i)
+    if car and i ~= data.target and not isIdle(car) then
       local d = car.position:distance(target.position)
       if d <= COMPANION_RANGE and (not bestDist or d < bestDist) then best, bestDist = i, d end
     end

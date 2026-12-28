@@ -131,8 +131,8 @@ function M.canConfirm()
 end
 
 function M.confirm()
-  if not M.canConfirm() then return false end
   local c = data.confirm
+  if not c or not M.canConfirm() then return false end
   data.confirm = nil
   return send(CONFIRM_ACTIONS[c.action], c.player)
 end

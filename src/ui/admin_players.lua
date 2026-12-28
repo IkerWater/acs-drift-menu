@@ -24,7 +24,8 @@ local DEFAULT_X = K.screenSize() - WIDTH - 32
 local stored = ac.storage({ posX = DEFAULT_X, posY = 120 }, 'clippingPoint.adminPlayers.')
 local window = { x = K.validNumber(stored.posX, DEFAULT_X), y = K.validNumber(stored.posY, 120), dragging = false }
 
--- Jugador desplegado: { sessionID, name, warning = se elige el motivo de la advertencia, text }
+-- Jugador desplegado, o nil. warning = se elige el motivo de la advertencia; text = texto libre.
+---@type { sessionID: integer, name: string, warning: boolean, text: string }?
 local open = nil
 
 local function isOpen(p)
@@ -32,14 +33,14 @@ local function isOpen(p)
 end
 
 local function rowHeight(p)
-  if not isOpen(p) then return ROW_H end
+  if not open or not isOpen(p) then return ROW_H end
   return open.warning and OPEN_WARN_H or OPEN_H
 end
 
 local function warn(p, reason, text)
   if players.warn(p, reason, text) then
     core.notify(I18N.get('players.warned', p.name))
-    open.warning, open.text = false, ''
+    if open then open.warning, open.text = false, '' end
   end
 end
 
@@ -53,7 +54,7 @@ local function drawReasons(p, y, w)
     if K.button('reason_' .. reason[1] .. '_' .. id, label, x, y, width, 30, { kind = 'amber' }) then warn(p, reason[1]) end
     x = x + width + 8
   end
-  if not open.warning then return end
+  if not open or not open.warning then return end
   local ready = open.text:find('%S') ~= nil
   local send, left = K.buttonRight('reason_send_' .. id, I18N.get('players.send'), w - 12, y, 30, { kind = 'amber', disabled = not ready })
   local text, enter = K.input('reason_text_' .. id, open.text, x, y, left - x - 8, 30, { hint = I18N.get('players.custom_hint') })
@@ -62,6 +63,7 @@ local function drawReasons(p, y, w)
 end
 
 local function drawActions(p, y, w)
+  if not open then return end
   local id = p.sessionID
   local watching = spectate.data.active and spectate.data.target == p.index
   local actions = {

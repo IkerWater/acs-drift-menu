@@ -32,10 +32,10 @@ function script.update(dt)
   -- Cierre automatico al acelerar (se activa/desactiva en la pestana Ajustes).
   -- Mientras se espectea no aplica: el coche propio esta en pits.
   if core.state.open and core.state.settings.closeOnGas and not spectate.data.active then
-    local car = ac.getCar(0)
-    if car and car.gas > 0 then core.state.open = false end
+    local ownCar = ac.getCar(0)
+    if ownCar and ownCar.gas > 0 then core.state.open = false end
   end
-  teleport.update(dt)
+  teleport.update()
   mapvote.update(dt, core.state.open and core.state.tab == 'track')
   car.update(dt, core.state.open and core.state.tab == 'car' and core.state.carView == 'car')
   admin.update(dt, core.state.open and core.state.tab == 'admin')
@@ -45,7 +45,7 @@ function script.update(dt)
   competition.update(dt)
 end
 
-function script.drawUI(dt)
+function script.drawUI()
   local waitingForToggleKey = core.state.awaitingToggleKey
   if waitingForToggleKey and core.state.open then
     local keyName = core.pressedToggleKeyName()

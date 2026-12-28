@@ -32,7 +32,7 @@ function M.teleportToPits()
 end
 
 -- Escucha el boton de retorno aunque el menu este cerrado (no mientras se escribe).
-function M.update(dt)
+function M.update()
   if M.returnButton:pressed() and not core.keyboardCaptured() then
     M.teleportToPoint()
   end
